@@ -1,0 +1,1754 @@
+diff --git a/config/sdkconfig.defaults.usbh b/config/sdkconfig.defaults.usbh
+new file mode 100644
+index 0000000..1416831
+--- /dev/null
++++ b/config/sdkconfig.defaults.usbh
+@@ -0,0 +1,38 @@
++# USB host audio output: the board drives a USB Audio Class 1.0 speaker or DAC
++# plugged into its OTG port (the reverse of sdkconfig.defaults.usb, where the
++# board is a device plugged into a computer).
++#
++# Layer this on top of a board's own defaults, e.g.
++#   -DSDKCONFIG_DEFAULTS="config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.usbh"
++#
++# Requires a chip with USB OTG (ESP32-S2/S3/P4) and an OTG port that supplies
++# 5 V VBUS: on the YD-ESP32-S3 clone that means closing the "USB-OTG" solder
++# jumper. Even a self-powered speaker will not attach without VBUS.
++
++CONFIG_AUDIO_OUTPUT_USB_HOST=y
++
++# Most USB speakers run at 48 kHz, and the Bose Companion 5 offers nothing
++# else, so AirPlay's 44.1 kHz goes through the resampler.
++CONFIG_OUTPUT_SAMPLE_RATE_48000=y
++
++# The default FIFO split leaves 128 bytes for a full-speed periodic OUT
++# packet. Six channels of 16-bit audio at 48 kHz is 576 bytes per 1 ms packet
++# (the Companion 5's only format); this bias raises the limit to 596 bytes on
++# the ESP32-S3.
++CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT=y
++
++# Isochronous transfers the driver keeps queued: 4 transfers of 4 packets
++# (1 ms each) instead of 3 x 3. The task that refills them then has about
++# 12 ms before the endpoint runs out of data, instead of 6.
++CONFIG_UAC_NUM_ISOC_URBS=4
++CONFIG_UAC_NUM_PACKETS_PER_URB=4
++
++# Keep lwIP off the playback core. Its task (priority 18) is otherwise free to
++# run on either core, and when it lands on core 1 during a burst of incoming
++# audio it holds off both the playback task and the USB tasks that refill the
++# isochronous transfers. sdkconfig.defaults.uac pins it for the same reason.
++CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
++
++# Let the timing engine use the measured depth of the queue to the speaker
++# rather than a constant. Validated on the ESP32-S3 with a Bose Companion 5.
++CONFIG_USB_HOST_AUDIO_LIVE_QUEUE=y
+diff --git a/config/sdkconfig.defaults.usbh-hidprobe b/config/sdkconfig.defaults.usbh-hidprobe
+new file mode 100644
+index 0000000..bbc1a11
+--- /dev/null
++++ b/config/sdkconfig.defaults.usbh-hidprobe
+@@ -0,0 +1,3 @@
++# Diagnostic layer on top of sdkconfig.defaults.usbh: log the USB speaker's
++# HID interface. See main/audio/usbh_hid_probe.c.
++CONFIG_USB_HOST_AUDIO_HID_PROBE=y
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 2ec3fc0..68b2cfb 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -59,6 +59,12 @@ if(CONFIG_AUDIO_OUTPUT_SPDIF)
+     list(APPEND SRC_FILES "audio/audio_output_spdif.c")
+ elseif(CONFIG_AUDIO_OUTPUT_USB)
+     list(APPEND SRC_FILES "audio/audio_output_usb.c")
++elseif(CONFIG_AUDIO_OUTPUT_USB_HOST)
++    list(APPEND SRC_FILES "audio/audio_output_usbh.c")
++    list(APPEND SRC_FILES "audio/polyphase_resample.c")
++    if(CONFIG_USB_HOST_AUDIO_HID_PROBE)
++        list(APPEND SRC_FILES "audio/usbh_hid_probe.c")
++    endif()
+ else()
+     list(APPEND SRC_FILES "audio/audio_output.c")
+     list(APPEND SRC_FILES "audio/audio_delay.c")
+diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
+index 80e5b29..4306077 100644
+--- a/main/Kconfig.projbuild
++++ b/main/Kconfig.projbuild
+@@ -188,6 +188,19 @@ menu "Airplay ESP Configuration"
+                 The USB stream defaults to 48 kHz and must match the UAC
+                 sample-rate setting. AirPlay audio is resampled automatically
+                 when needed.
++
++        config AUDIO_OUTPUT_USB_HOST
++            bool "USB host (drives a USB speaker or DAC)"
++            depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32P4
++            help
++                The ESP32 is the USB host: a USB Audio Class 1.0 speaker or
++                DAC plugs into the OTG port and AirPlay audio is streamed to
++                it. The speaker must offer 16-bit PCM at the output sample
++                rate; a multichannel-only speaker (such as the 6-channel Bose
++                Companion 5) gets the stereo pair on its first two channels.
++
++                The OTG port has to supply 5 V VBUS to the speaker, and
++                USB-Serial-JTAG is unavailable while the host stack runs.
+     endchoice
+ 
+     config SOFTWARE_EQ
+@@ -287,6 +300,42 @@ menu "Airplay ESP Configuration"
+ 
+     endmenu
+ 
++    config USB_HOST_AUDIO_LATENCY_MS
++        int "USB speaker latency (ms)"
++        depends on AUDIO_OUTPUT_USB_HOST
++        range 0 500
++        default 20
++        help
++            Time from a sample leaving the USB port until it is heard: the
++            speaker's own buffering and processing. UAC 1.0 speakers do not
++            report it, so adjust this if the speaker plays early or late
++            against other AirPlay speakers or against video. The audio still
++            queued on the ESP32 side is measured and accounted for
++            separately.
++
++    config USB_HOST_AUDIO_LIVE_QUEUE
++        bool "Feed the measured USB queue depth to the timing engine"
++        depends on AUDIO_OUTPUT_USB_HOST
++        default n
++        help
++            The USB host backend models how much audio is queued towards the
++            speaker. With this on, the timing engine uses that figure instead
++            of a constant, which tightens synchronisation with the sender
++            from a few milliseconds to well under one. A wrong figure makes
++            the engine step, which is audible, so it stays off until the
++            model has proved itself on the hardware in question; the model
++            runs and is logged either way.
++
++    config USB_HOST_AUDIO_HID_PROBE
++        bool "Log the USB speaker's HID interface (diagnostic)"
++        depends on AUDIO_OUTPUT_USB_HOST
++        default n
++        help
++            Dump the HID report descriptor of the attached USB speaker and
++            log every input report that differs from the previous one. Use it
++            to find out whether a speaker reports its own buttons or volume
++            control over USB. Not needed for playback.
++
+     menu "USB Audio Input"
+         depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32P4
+ 
+diff --git a/main/audio/audio_output_usbh.c b/main/audio/audio_output_usbh.c
+new file mode 100644
+index 0000000..6286e9b
+--- /dev/null
++++ b/main/audio/audio_output_usbh.c
+@@ -0,0 +1,934 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++/**
++ * USB host audio output — the ESP32 drives a USB speaker or DAC
++ *
++ * The board is the USB *host* here: a USB Audio Class 1.0 speaker (a Bose
++ * Companion 5, a USB DAC, ...) plugs into the OTG port and decoded AirPlay
++ * audio is streamed to it. This is the opposite direction from
++ * audio_output_usb.c, where the board is a device plugged into a computer.
++ *
++ * Built on espressif/usb_host_uac, which handles enumeration and the
++ * isochronous OUT endpoint. What this file adds:
++ *
++ *   - Hot-plug: the playback task always runs. With no speaker attached it
++ *     consumes the stream at real time and discards it, so the timing engine
++ *     never stalls and audio resumes in sync when the speaker comes back.
++ *   - Format matching: the driver wants an exact channels/bits/rate match
++ *     with one alternate setting. AirPlay is stereo, but some speakers only
++ *     offer a multichannel format (the Companion 5 is 6-channel only), so the
++ *     stereo pair is written to the first two channels and the rest zeroed —
++ *     the same thing a desktop OS does for stereo content.
++ *   - Unmute: the Companion 5 enumerates muted and stays silent until the
++ *     host clears the mute control.
++ *
++ * Hardware notes: the OTG port must supply 5 V VBUS to the speaker (even a
++ * self-powered one will not attach without it), and a full-speed endpoint
++ * larger than 128 bytes needs CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT.
++ * The internal USB PHY is taken by the host stack, so USB-Serial-JTAG stops
++ * working once this starts: logs are on UART0 and the web UI.
++ */
++
++#include "audio_output.h"
++
++#include "audio_receiver.h"
++#include "audio_resample.h"
++#include "dacp_client.h"
++#include "polyphase_resample.h"
++#include "led.h"
++#include "playback_control.h"
++#include "rtsp_server.h"
++#ifdef CONFIG_USB_HOST_AUDIO_HID_PROBE
++#include "usbh_hid_probe.h"
++#endif
++
++#include "esp_check.h"
++#include "esp_heap_caps.h"
++#include "esp_log.h"
++#include "esp_timer.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/queue.h"
++#include "freertos/semphr.h"
++#include "freertos/task.h"
++#include "usb/uac_host.h"
++#include "usb/usb_host.h"
++#include <inttypes.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define TAG           "audio_usbh"
++#define OUTPUT_RATE   CONFIG_OUTPUT_SAMPLE_RATE_HZ
++#define OUTPUT_BITS   16
++#define FRAME_SAMPLES 352
++#define MAX_CHANNELS  8
++
++/* Max output frames after resampling one input frame */
++#define MAX_RESAMPLE_FRAMES \
++  ((size_t)((FRAME_SAMPLES + 2) * ((double)OUTPUT_RATE / 44100) + 16))
++
++/* Silence block written while the source has nothing due (~8 ms) */
++#define SILENCE_FRAMES ((size_t)OUTPUT_RATE / 125)
++
++/* Driver ring buffer, in milliseconds of audio. The playback task blocks on
++ * it, so in steady state it sits full and is the bulk of the output latency.
++ * It is also all that covers the playback task being held up: between two
++ * writes it was measured away for up to 26 ms while a stream plays (and the
++ * I2S backend allows ~46 ms for the same reason), so 20 ms ran dry. */
++#define RING_MS 60
++
++/* Audio the driver has already moved from the ring into queued isochronous
++ * transfers: 1 ms packets, CONFIG_UAC_NUM_PACKETS_PER_URB to a transfer. With
++ * the ring full the driver has every transfer but the one it is refilling
++ * queued up, which is what the measured full level bears out. */
++#define URB_QUEUE_MS \
++  ((CONFIG_UAC_NUM_ISOC_URBS - 1) * CONFIG_UAC_NUM_PACKETS_PER_URB)
++
++#if CONFIG_FREERTOS_UNICORE
++#define PLAYBACK_CORE 0
++#else
++#define PLAYBACK_CORE 1
++#endif
++
++/* The USB host interrupt and tasks run on the playback core, not core 0.
++ * Core 0 carries Wi-Fi (priority 23), lwIP (18) and the buffered stream's
++ * reader, and an AirPlay 2 sender delivers its audio in a burst every ten
++ * seconds or so. Refilling an isochronous transfer cannot wait for that: with
++ * the USB tasks on core 0 the endpoint went without data for about 4 ms on
++ * every burst — a gap in the sound, and the queue model running ahead of the
++ * real queue by the same amount each time. */
++#define USB_CORE PLAYBACK_CORE
++
++/* The USB tasks must outrank the playback task: they refill the isochronous
++ * transfers, and a late refill is an audible gap. */
++#define USB_LIB_TASK_PRIORITY (AUDIO_PLAYBACK_TASK_PRIORITY + 2)
++#define UAC_TASK_PRIORITY     (AUDIO_PLAYBACK_TASK_PRIORITY + 1)
++
++typedef struct {
++  bool is_driver;
++  uint8_t addr;
++  uint8_t iface;
++  int event;
++  uac_host_device_handle_t handle;
++} usbh_event_t;
++
++static QueueHandle_t s_events;
++
++/* s_dev and s_channels are guarded by s_dev_lock: the playback task holds it
++ * across a write so a disconnect cannot close the handle underneath it. */
++static SemaphoreHandle_t s_dev_lock;
++static uac_host_device_handle_t s_dev;
++static uint8_t s_channels;
++
++static volatile bool flush_requested = false;
++static volatile int source_rate = 44100;
++static volatile bool resample_reinit_needed = false;
++
++static uint32_t s_write_errors;
++static uint32_t s_transfer_errors;
++static uint32_t s_underruns;
++
++/* Play-position model. A full-speed isochronous endpoint takes one packet per
++ * USB frame, so the frames the speaker has taken since some reference instant
++ * are elapsed time x OUTPUT_RATE, and subtracting that from the frames handed
++ * to the driver gives the queue depth (ring buffer plus queued transfers)
++ * without help from the driver, which exposes neither. Unlike the time a
++ * blocking write happens to return, this does not move in steps with the
++ * transfers, which is what would let the timing engine hold the stream to
++ * well under a millisecond.
++ *
++ * Left alone the model wanders: a USB frame is not exactly 1 ms of esp_timer
++ * (on the ESP32-S3 it measures 20.8 ppm long, one PHY clock in 48000 — a
++ * millisecond every 48 s), and frames the endpoint skips are invisible to
++ * it. So it is disciplined against the one moment the real depth is known:
++ * when a write finds no room and has to wait, the ring buffer is full as it
++ * returns. See model_full_sample() and discipline_model().
++ *
++ * The model only feeds the timing engine under
++ * CONFIG_USB_HOST_AUDIO_LIVE_QUEUE. Otherwise it runs for the log alone. */
++static portMUX_TYPE s_pos_mux = portMUX_INITIALIZER_UNLOCKED;
++static int64_t s_anchor_us;     // reference instant of the model
++static int64_t s_frames_queued; // frames in the queue at s_anchor_us, plus
++                                // frames handed over since
++// How much slower than esp_timer USB runs. Learnt, but started from the value
++// measured on the ESP32-S3 so the first minute needs no correcting either.
++#if CONFIG_IDF_TARGET_ESP32S3
++#define RATE_TRIM_SEED_PPB 20833
++#else
++#define RATE_TRIM_SEED_PPB 0
++#endif
++static int32_t s_rate_trim_ppb = RATE_TRIM_SEED_PPB;
++
++/* Model depth with the queue full, and the least it can be then: the ring is
++ * full to within the transfer the driver last refilled. In frames. */
++#define MS_TO_FRAMES(ms) ((int32_t)(OUTPUT_RATE / 1000 * (ms)))
++#define DEPTH_FULL       MS_TO_FRAMES(RING_MS + URB_QUEUE_MS)
++#define DEPTH_FULL_FLOOR MS_TO_FRAMES(RING_MS)
++
++static int64_t frames_played_locked(int64_t now_us) {
++  int64_t played = (now_us - s_anchor_us) * OUTPUT_RATE / 1000000;
++  return played - played * s_rate_trim_ppb / 1000000000;
++}
++
++/* One window of observations, taken by the playback task. */
++#define STATS_PERIOD_US 5000000
++static struct {
++  int64_t next_report_us;
++  int32_t depth_min, depth_max; // frames, right after each write
++  int32_t full_min, full_max;   // the same, for writes that found it full
++  int32_t write_max_us;         // longest single write
++  int32_t gap_max_us;           // longest time between writes
++  int32_t read_max_us;          // longest audio_output_read_source()
++  int32_t dsp_max_us;           // longest resample + volume
++  int64_t busy_us;              // time between writes, summed
++  uint32_t writes, full, idle;  // idle: the source had nothing due
++} s_stats;
++static int64_t s_last_write_end_us;
++static uint32_t s_resyncs; // times the model was found wrong and reset
++
++static void stats_reset(int64_t now_us) {
++  memset(&s_stats, 0, sizeof(s_stats));
++  s_stats.next_report_us = now_us + STATS_PERIOD_US;
++  s_stats.depth_min = s_stats.full_min = INT32_MAX;
++  s_stats.depth_max = s_stats.full_max = INT32_MIN;
++}
++
++/* The full level as the model has seen it lately: the highest depth with the
++ * ring full in each of the last few windows. A single window can fall short
++ * of the true level by up to a millisecond — the writer was catching up and
++ * never topped the ring off at the right moment — but it can never exceed
++ * it, so the largest of several is the level and the rest are shortfall. */
++#define ENV_WINDOWS 6
++static int32_t s_env[ENV_WINDOWS];
++static int s_env_count;
++static int64_t s_last_correction_us;
++static uint32_t s_corrections;      // times the model was nudged
++static int64_t s_corrected_frames;  // by how much in total, unsigned
++
++// The write that just returned found the ring without room and had to wait,
++// so the queue is full right now. If the model disagrees by more than the
++// slack of one transfer it is simply wrong — it missed frames the endpoint
++// skipped, or was restarted on a false alarm — and is put back at once.
++// Returns the (possibly corrected) depth.
++static int32_t model_full_sample(int64_t now_us, int32_t depth) {
++  if (depth >= DEPTH_FULL_FLOOR && depth <= DEPTH_FULL + MS_TO_FRAMES(2)) {
++    return depth;
++  }
++  const int32_t corrected =
++      DEPTH_FULL - MS_TO_FRAMES(CONFIG_UAC_NUM_PACKETS_PER_URB) / 2;
++  portENTER_CRITICAL(&s_pos_mux);
++  s_anchor_us = now_us;
++  s_frames_queued = corrected;
++  portEXIT_CRITICAL(&s_pos_mux);
++  s_env_count = 0;
++  s_last_correction_us = now_us;
++  s_resyncs++;
++  return corrected;
++}
++
++// Called once per window, from the playback task: the fine discipline. The
++// model's full level (see s_env) is compared with DEPTH_FULL and the model
++// moved by the difference.
++//
++//   - Above it is impossible, so the model reads high and comes down at once.
++//   - Below it only counts once every window in the history agrees; until
++//     then a low reading may just be a window that fell short.
++//
++// Either way the error is what accumulated since the last correction, so it
++// also measures the clock ratio and trains the rate trim, after which there
++// is next to nothing left to correct. Corrections are therefore rare and a
++// fraction of a millisecond: the timing engine takes the depth at face value,
++// and a jump in it is a jump in the audio.
++static void discipline_model(int64_t now_us) {
++  if (s_stats.full < 16) {
++    return; // the queue was hardly ever full: nothing to compare against
++  }
++  if (s_env_count < ENV_WINDOWS) {
++    s_env[s_env_count++] = s_stats.full_max;
++  } else {
++    memmove(s_env, s_env + 1, (ENV_WINDOWS - 1) * sizeof(s_env[0]));
++    s_env[ENV_WINDOWS - 1] = s_stats.full_max;
++  }
++  int32_t level = s_env[0];
++  for (int i = 1; i < s_env_count; i++) {
++    if (s_env[i] > level) {
++      level = s_env[i];
++    }
++  }
++  const int32_t err = level - DEPTH_FULL; // frames
++  if (err == 0 || (err < 0 && s_env_count < ENV_WINDOWS)) {
++    return;
++  }
++
++  const int64_t elapsed_us = now_us - s_last_correction_us;
++  portENTER_CRITICAL(&s_pos_mux);
++  // Re-reference the model at "now", shifted by the error, so that a change
++  // of rate trim only applies from here on.
++  s_frames_queued = s_frames_queued - frames_played_locked(now_us) - err;
++  s_anchor_us = now_us;
++  if (err > -MS_TO_FRAMES(1) && err < MS_TO_FRAMES(1) &&
++      elapsed_us >= 2 * STATS_PERIOD_US) {
++    // err < 0: the model drained faster than the real queue, USB is slower.
++    const int64_t elapsed_frames = elapsed_us * OUTPUT_RATE / 1000000;
++    s_rate_trim_ppb -= (int32_t)((int64_t)err * 500000000 / elapsed_frames);
++  }
++  portEXIT_CRITICAL(&s_pos_mux);
++
++  for (int i = 0; i < s_env_count; i++) {
++    s_env[i] -= err;
++  }
++  s_last_correction_us = now_us;
++  s_corrections++;
++  s_corrected_frames += err < 0 ? -err : err;
++}
++
++// One line a minute while a speaker is open, and at once when something went
++// wrong in the window just ended.
++static void stats_report(int64_t now_us) {
++  static int64_t next_print_us;
++  static uint32_t last_faults;
++  discipline_model(now_us);
++  const uint32_t faults =
++      s_resyncs + s_underruns + s_write_errors + s_transfer_errors;
++  if (faults != last_faults || now_us >= next_print_us) {
++    last_faults = faults;
++    next_print_us = now_us + 60000000;
++    const double ms = 1000.0 / OUTPUT_RATE;
++    ESP_LOGI(TAG,
++             "queue %.1f..%.1f ms (full %d), load %d%%, read max %.1f, dsp max "
++             "%.1f, gap max %.1f ms, usb clock %+.1f ppm, model nudged %" PRIu32
++             "x %.2f ms, resyncs %" PRIu32 ", underruns %" PRIu32
++             ", errors %" PRIu32 "/%" PRIu32,
++             s_stats.depth_min * ms, s_stats.depth_max * ms,
++             RING_MS + URB_QUEUE_MS,
++             (int)(s_stats.busy_us * 100 / STATS_PERIOD_US),
++             s_stats.read_max_us / 1000.0, s_stats.dsp_max_us / 1000.0,
++             s_stats.gap_max_us / 1000.0, -s_rate_trim_ppb / 1000.0,
++             s_corrections, (double)s_corrected_frames * ms, s_resyncs,
++             s_underruns, s_write_errors, s_transfer_errors);
++  }
++  stats_reset(now_us);
++}
++
++/* ── Resampling ────────────────────────────────────────────────────── */
++
++/* AirPlay is 44.1 kHz and USB speakers generally want 48 kHz, so this backend
++ * resamples on practically every board. The shared sinc resampler does its
++ * position arithmetic in double precision, which the ESP32-S3 FPU has to
++ * emulate: 3.2 ms for each 8 ms block, 40% of the playback core, which left
++ * too little headroom and let the queue to the speaker run dry on every burst
++ * of incoming audio. The polyphase resampler does the same job in single
++ * precision. The shared one remains as the fallback for a rate pair the
++ * polyphase table cannot cover. Both are only touched by the playback task
++ * once it is running. */
++#define POLYPHASE_TAPS 32
++static polyphase_resampler_t *s_poly;
++
++static void resampler_setup(uint32_t input_rate) {
++  polyphase_resample_destroy(s_poly);
++  s_poly = NULL;
++  audio_resample_destroy();
++  if (input_rate == OUTPUT_RATE) {
++    return;
++  }
++  s_poly = polyphase_resample_create(input_rate, OUTPUT_RATE, POLYPHASE_TAPS);
++  if (s_poly) {
++    ESP_LOGI(TAG, "Resampler: %" PRIu32 " -> %d Hz, polyphase, %d taps",
++             input_rate, OUTPUT_RATE, POLYPHASE_TAPS);
++  } else {
++    audio_resample_init(input_rate, OUTPUT_RATE, 2);
++  }
++}
++
++static bool resampler_active(void) {
++  return s_poly != NULL || audio_resample_is_active();
++}
++
++static size_t resampler_process(const int16_t *in, size_t in_frames,
++                                int16_t *out, size_t out_capacity) {
++  if (s_poly) {
++    return polyphase_resample_process(s_poly, in, in_frames, out, out_capacity);
++  }
++  return audio_resample_process(in, in_frames, out, out_capacity);
++}
++
++static void resampler_reset(void) {
++  if (s_poly) {
++    polyphase_resample_reset(s_poly);
++  } else {
++    audio_resample_reset();
++  }
++}
++
++/* ── Volume ────────────────────────────────────────────────────────── */
++
++static void apply_volume(int16_t *buf, size_t n) {
++#ifndef CONFIG_DAC_CONTROLS_VOLUME
++  // Ramp toward the target gain instead of stepping, so a volume change
++  // mid-waveform does not click. See audio_output_usb.c for the reasoning.
++  static int32_t cur_q15 = -1;
++  int32_t target = airplay_get_volume_q15();
++  if (cur_q15 < 0) {
++    cur_q15 = target;
++  }
++  for (size_t i = 0; i < n; i++) {
++    if ((i & 1) == 0 && cur_q15 != target) {
++      int32_t diff = target - cur_q15;
++      int32_t step = diff / 256;
++      if (step == 0) {
++        step = diff > 0 ? 1 : -1;
++      }
++      cur_q15 += step;
++    }
++    buf[i] = (int16_t)(((int32_t)buf[i] * cur_q15) >> 15);
++  }
++#endif
++}
++
++/* ── Speaker open / close ──────────────────────────────────────────── */
++
++static void uac_device_cb(uac_host_device_handle_t handle,
++                          const uac_host_device_event_t event, void *arg) {
++  (void)arg;
++  if (event == UAC_HOST_DEVICE_EVENT_TX_DONE) {
++    return;
++  }
++  if (event == UAC_HOST_DEVICE_EVENT_TRANSFER_ERROR) {
++    s_transfer_errors++;
++    return;
++  }
++  usbh_event_t e = {.is_driver = false, .event = event, .handle = handle};
++  xQueueSend(s_events, &e, 0);
++}
++
++static void uac_driver_cb(uint8_t addr, uint8_t iface,
++                          const uac_host_driver_event_t event, void *arg) {
++  (void)arg;
++  usbh_event_t e = {
++      .is_driver = true, .addr = addr, .iface = iface, .event = event};
++  xQueueSend(s_events, &e, 0);
++}
++
++static bool alt_supports_rate(const uac_host_dev_alt_param_t *p) {
++  if (p->sample_freq_type == 0) {
++    return p->sample_freq_lower <= OUTPUT_RATE &&
++           p->sample_freq_upper >= OUTPUT_RATE;
++  }
++  for (int i = 0; i < p->sample_freq_type; i++) {
++    if (p->sample_freq[i] == OUTPUT_RATE) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Pick the channel count to open: stereo if the speaker offers it, otherwise
++// the smallest multichannel layout that carries 16-bit PCM at OUTPUT_RATE.
++static uint8_t pick_channels(uac_host_device_handle_t handle) {
++  uac_host_dev_info_t info;
++  if (uac_host_get_device_info(handle, &info) != ESP_OK) {
++    return 0;
++  }
++  ESP_LOGI(TAG, "Speaker %04x:%04x, interface %d, %d alternate setting(s)",
++           info.VID, info.PID, info.iface_num, info.iface_alt_num);
++  uint8_t best = 0;
++  for (int alt = 1; alt <= info.iface_alt_num; alt++) {
++    uac_host_dev_alt_param_t p;
++    if (uac_host_get_device_alt_param(handle, alt, &p) != ESP_OK) {
++      continue;
++    }
++    bool usable = p.bit_resolution == OUTPUT_BITS && p.channels >= 2 &&
++                  p.channels <= MAX_CHANNELS && alt_supports_rate(&p);
++    ESP_LOGI(TAG, "  alt %d: %d ch, %d bit%s", alt, p.channels,
++             p.bit_resolution, usable ? "" : " (not usable)");
++    if (usable && (best == 0 || p.channels < best)) {
++      best = p.channels;
++    }
++  }
++  return best;
++}
++
++static void open_speaker(uint8_t addr, uint8_t iface) {
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  bool busy = s_dev != NULL;
++  xSemaphoreGive(s_dev_lock);
++  if (busy) {
++    ESP_LOGW(TAG, "A speaker is already open, ignoring addr %d", addr);
++    return;
++  }
++
++  // The ring buffer is sized at open, before the formats can be read, and
++  // its length in milliseconds depends on the channel count. So open once to
++  // look at the formats, then again with the right size.
++  uac_host_device_config_t cfg = {
++      .addr = addr,
++      .iface_num = iface,
++      .buffer_size = (uint32_t)OUTPUT_RATE / 1000 * RING_MS * 2 * 2,
++      .buffer_threshold = 0,
++      .callback = uac_device_cb,
++      .callback_arg = NULL,
++      .buffer_heap_caps = MALLOC_CAP_SPIRAM,
++  };
++  uac_host_device_handle_t handle = NULL;
++  esp_err_t err = uac_host_device_open(&cfg, &handle);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "Open failed: %s", esp_err_to_name(err));
++    return;
++  }
++
++  uint8_t channels = pick_channels(handle);
++  if (channels == 0) {
++    ESP_LOGE(TAG, "Speaker has no %d-bit %d Hz PCM format, cannot use it",
++             OUTPUT_BITS, OUTPUT_RATE);
++    uac_host_device_close(handle);
++    return;
++  }
++  if (channels != 2) {
++    uac_host_device_close(handle);
++    handle = NULL;
++    cfg.buffer_size = (uint32_t)OUTPUT_RATE / 1000 * RING_MS * channels * 2;
++    err = uac_host_device_open(&cfg, &handle);
++    if (err != ESP_OK) {
++      ESP_LOGE(TAG, "Reopen failed: %s", esp_err_to_name(err));
++      return;
++    }
++  }
++
++  const uac_host_stream_config_t stream = {
++      .channels = channels,
++      .bit_resolution = OUTPUT_BITS,
++      .sample_freq = OUTPUT_RATE,
++      .flags = 0,
++  };
++  err = uac_host_device_start(handle, &stream);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "Start %d ch / %d bit / %d Hz failed: %s", channels,
++             OUTPUT_BITS, OUTPUT_RATE, esp_err_to_name(err));
++    uac_host_device_close(handle);
++    return;
++  }
++
++  // Volume is applied in software from the AirPlay level; the speaker's own
++  // USB volume is left where it was. A speaker that enumerates muted has to
++  // be unmuted by the host or nothing is heard.
++  bool mute = false;
++  if (uac_host_device_get_mute(handle, &mute) == ESP_OK && mute) {
++    err = uac_host_device_set_mute(handle, false);
++    ESP_LOGI(TAG, "Speaker was muted, unmute: %s", esp_err_to_name(err));
++  }
++  uint8_t volume = 0;
++  if (uac_host_device_get_volume(handle, &volume) == ESP_OK) {
++    ESP_LOGI(TAG, "Speaker USB volume: %d%%", volume);
++  }
++
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  s_channels = channels;
++  s_dev = handle;
++  xSemaphoreGive(s_dev_lock);
++  ESP_LOGI(TAG, "Streaming to USB speaker: %d ch, %d bit, %d Hz", channels,
++           OUTPUT_BITS, OUTPUT_RATE);
++}
++
++// With the speaker gone there is nothing to hear, so stop the sender rather
++// than let it play on into nothing. It is not resumed when the speaker comes
++// back: like unplugging headphones, starting again is left to the listener.
++//
++// DACP has a pause command, but an AirPlay 2 sender such as an iPhone offers
++// no DACP session at all (no Active-Remote header ever arrives), so there is
++// usually nobody to send it to. What does work everywhere is ending the
++// session: the sender stops when its receiver hangs up. The server is started
++// again at once, so the receiver stays selectable.
++static void pause_sender(const char *why) {
++  if (playback_control_get_source() != PLAYBACK_SOURCE_AIRPLAY ||
++      !audio_receiver_is_playing()) {
++    return;
++  }
++  if (dacp_is_active()) {
++    ESP_LOGI(TAG, "%s: pausing the AirPlay sender", why);
++    dacp_send_pause();
++    return;
++  }
++  ESP_LOGI(TAG, "%s: ending the AirPlay session to stop the sender", why);
++  rtsp_server_stop();
++  esp_err_t err = rtsp_server_start();
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "RTSP server did not restart: %s", esp_err_to_name(err));
++  }
++}
++
++static void close_speaker(uac_host_device_handle_t handle) {
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  if (s_dev == handle) {
++    s_dev = NULL;
++    s_channels = 0;
++  }
++  xSemaphoreGive(s_dev_lock);
++  uac_host_device_close(handle);
++  pause_sender("USB speaker disconnected");
++  ESP_LOGW(TAG, "USB speaker disconnected (write errors %" PRIu32
++                ", transfer errors %" PRIu32 ", underruns %" PRIu32 ")",
++           s_write_errors, s_transfer_errors, s_underruns);
++}
++
++/* ── USB tasks ─────────────────────────────────────────────────────── */
++
++static void usb_lib_task(void *arg) {
++  TaskHandle_t waiter = (TaskHandle_t)arg;
++  const usb_host_config_t cfg = {
++      .skip_phy_setup = false,
++      .intr_flags = ESP_INTR_FLAG_LOWMED,
++  };
++  esp_err_t err = usb_host_install(&cfg);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "usb_host_install failed: %s", esp_err_to_name(err));
++    xTaskNotify(waiter, 0, eSetValueWithOverwrite);
++    vTaskDelete(NULL);
++    return;
++  }
++  xTaskNotify(waiter, 1, eSetValueWithOverwrite);
++  while (true) {
++    uint32_t flags;
++    usb_host_lib_handle_events(portMAX_DELAY, &flags);
++  }
++}
++
++static void usbh_event_task(void *arg) {
++  (void)arg;
++  usbh_event_t e;
++  while (true) {
++    if (!xQueueReceive(s_events, &e, portMAX_DELAY)) {
++      continue;
++    }
++    if (e.is_driver) {
++      if (e.event == UAC_HOST_DRIVER_EVENT_TX_CONNECTED) {
++        open_speaker(e.addr, e.iface);
++      }
++      // RX (microphone) interfaces are of no use to an output backend.
++    } else if (e.event == UAC_HOST_DRIVER_EVENT_DISCONNECTED) {
++      close_speaker(e.handle);
++    }
++  }
++}
++
++/* ── Playback task ─────────────────────────────────────────────────── */
++
++// Write a block of interleaved stereo to the speaker, spread over however
++// many channels its format has. Returns false when there is no speaker or
++// the write did not go through; the caller then paces itself.
++static bool speaker_write(const int16_t *stereo, size_t frames, int16_t *out) {
++  bool ok = false;
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  if (s_dev != NULL) {
++    const size_t ch = s_channels;
++    const int16_t *data = stereo;
++    if (ch != 2) {
++      memset(out, 0, frames * ch * sizeof(int16_t));
++      for (size_t i = 0; i < frames; i++) {
++        out[i * ch] = stereo[i * 2];
++        out[i * ch + 1] = stereo[i * 2 + 1];
++      }
++      data = out;
++    }
++    const uint32_t bytes = (uint32_t)(frames * ch * sizeof(int16_t));
++
++    // If everything handed over so far has already been played, the queue
++    // ran dry and this block starts it again from empty.
++    const int64_t start_us = esp_timer_get_time();
++    bool restarted = false;
++    portENTER_CRITICAL(&s_pos_mux);
++    if (s_anchor_us == 0) {
++      restarted = true;
++    } else if (frames_played_locked(start_us) > s_frames_queued) {
++      restarted = true;
++      s_underruns++;
++    }
++    if (restarted) {
++      s_anchor_us = start_us;
++      s_frames_queued = 0;
++    }
++    portEXIT_CRITICAL(&s_pos_mux);
++    if (restarted) {
++      s_env_count = 0;
++      s_last_correction_us = start_us;
++    }
++
++    // Try without waiting first. If that fails there was no room for the
++    // block, which is the one reliable sign that the ring is full — how long
++    // a blocking write takes is not, since the task can simply be preempted.
++    bool was_full = false;
++    esp_err_t err = uac_host_device_write(s_dev, (uint8_t *)data, bytes, 0);
++    if (err != ESP_OK) {
++      was_full = true;
++      err = uac_host_device_write(s_dev, (uint8_t *)data, bytes,
++                                  pdMS_TO_TICKS(200));
++    }
++    ok = err == ESP_OK;
++    const int64_t end_us = esp_timer_get_time();
++    if (ok) {
++      portENTER_CRITICAL(&s_pos_mux);
++      s_frames_queued += (int64_t)frames;
++      int32_t depth = (int32_t)(s_frames_queued - frames_played_locked(end_us));
++      portEXIT_CRITICAL(&s_pos_mux);
++
++      if (s_stats.next_report_us == 0) {
++        stats_reset(end_us);
++      }
++      if (was_full) {
++        depth = model_full_sample(end_us, depth);
++        s_stats.full++;
++        if (depth < s_stats.full_min) {
++          s_stats.full_min = depth;
++        }
++        if (depth > s_stats.full_max) {
++          s_stats.full_max = depth;
++        }
++      }
++      const int32_t took_us = (int32_t)(end_us - start_us);
++      if (s_last_write_end_us) {
++        const int32_t gap_us = (int32_t)(start_us - s_last_write_end_us);
++        s_stats.busy_us += gap_us;
++        if (gap_us > s_stats.gap_max_us) {
++          s_stats.gap_max_us = gap_us;
++        }
++      }
++      s_last_write_end_us = end_us;
++      s_stats.writes++;
++      if (took_us > s_stats.write_max_us) {
++        s_stats.write_max_us = took_us;
++      }
++      if (depth < s_stats.depth_min) {
++        s_stats.depth_min = depth;
++      }
++      if (depth > s_stats.depth_max) {
++        s_stats.depth_max = depth;
++      }
++      if (end_us >= s_stats.next_report_us) {
++        stats_report(end_us);
++      }
++    } else {
++      s_write_errors++;
++    }
++  }
++  if (!ok) {
++    // Nothing is draining: there is no queue to measure until the next
++    // successful write anchors it again.
++    portENTER_CRITICAL(&s_pos_mux);
++    s_anchor_us = 0;
++    portEXIT_CRITICAL(&s_pos_mux);
++    s_last_write_end_us = 0;
++  }
++  xSemaphoreGive(s_dev_lock);
++  return ok;
++}
++
++static void playback_task(void *arg) {
++  (void)arg;
++  int16_t *pcm = malloc((size_t)(FRAME_SAMPLES + 1) * 2 * sizeof(int16_t));
++  int16_t *silence = calloc(SILENCE_FRAMES * 2, sizeof(int16_t));
++  int16_t *resample_buf = malloc(MAX_RESAMPLE_FRAMES * 2 * sizeof(int16_t));
++  int16_t *out = malloc(MAX_RESAMPLE_FRAMES * MAX_CHANNELS * sizeof(int16_t));
++  if (!pcm || !silence || !resample_buf || !out) {
++    ESP_LOGE(TAG, "Failed to allocate buffers");
++    free(pcm);
++    free(silence);
++    free(resample_buf);
++    free(out);
++    vTaskDelete(NULL);
++    return;
++  }
++
++  // Stand-in clock for when nothing is draining the audio: the output time
++  // already "played" by discarded blocks. See the pacing below.
++  int64_t discard_clock_us = esp_timer_get_time();
++
++  while (true) {
++    if (resample_reinit_needed) {
++      resample_reinit_needed = false;
++      resampler_setup((uint32_t)source_rate);
++    }
++    if (flush_requested) {
++      flush_requested = false;
++      resampler_reset();
++    }
++
++    const int16_t *play_buf = silence;
++    size_t play_samples = SILENCE_FRAMES;
++    const int64_t t0 = esp_timer_get_time();
++    size_t samples = audio_output_read_source(pcm, FRAME_SAMPLES + 1);
++    const int64_t t1 = esp_timer_get_time();
++    if (samples > 0) {
++      int16_t *buf = pcm;
++      play_samples = samples;
++      if (resampler_active()) {
++        play_samples =
++            resampler_process(pcm, samples, resample_buf, MAX_RESAMPLE_FRAMES);
++        buf = resample_buf;
++      }
++      apply_volume(buf, play_samples * 2);
++      play_buf = buf;
++    } else {
++      s_stats.idle++;
++    }
++    led_audio_feed(play_buf, play_samples);
++    const int64_t t2 = esp_timer_get_time();
++    if (t1 - t0 > s_stats.read_max_us) {
++      s_stats.read_max_us = (int32_t)(t1 - t0);
++    }
++    if (t2 - t1 > s_stats.dsp_max_us) {
++      s_stats.dsp_max_us = (int32_t)(t2 - t1);
++    }
++
++    if (speaker_write(play_buf, play_samples, out)) {
++      // The driver's ring buffer provides the pacing: the write blocks until
++      // the isochronous endpoint has drained room for this block.
++      discard_clock_us = esp_timer_get_time();
++      continue;
++    }
++
++    // No speaker (or it just went away). Keep consuming at real time so the
++    // source is not held back. A tick is longer than a block, so sleep only
++    // once the discarded audio has run a full tick ahead of the wall clock.
++    discard_clock_us += (int64_t)play_samples * 1000000 / OUTPUT_RATE;
++    int64_t ahead_us = discard_clock_us - esp_timer_get_time();
++    if (ahead_us < -200000) {
++      discard_clock_us = esp_timer_get_time();
++    } else if (ahead_us >= (int64_t)portTICK_PERIOD_MS * 1000) {
++      vTaskDelay(pdMS_TO_TICKS(ahead_us / 1000));
++    }
++  }
++}
++
++// How much of a block's 8 ms the resampler takes, logged once at start.
++static void resample_benchmark(void) {
++  if (!resampler_active()) {
++    return;
++  }
++  const int rounds = 25;
++  int16_t *in = heap_caps_calloc(FRAME_SAMPLES * 2, sizeof(int16_t),
++                                 MALLOC_CAP_DEFAULT);
++  int16_t *out = heap_caps_malloc(MAX_RESAMPLE_FRAMES * 2 * sizeof(int16_t),
++                                  MALLOC_CAP_DEFAULT);
++  if (in && out) {
++    for (int i = 0; i < FRAME_SAMPLES * 2; i++) {
++      in[i] = (int16_t)((i * 7919) & 0x3fff) - 0x2000;
++    }
++    const int64_t t0 = esp_timer_get_time();
++    for (int i = 0; i < rounds; i++) {
++      resampler_process(in, FRAME_SAMPLES, out, MAX_RESAMPLE_FRAMES);
++    }
++    const int64_t per_block_us = (esp_timer_get_time() - t0) / rounds;
++    ESP_LOGI(TAG, "Resampler: %lld us per %d-frame block (%d%% of real time)",
++             (long long)per_block_us, FRAME_SAMPLES,
++             (int)(per_block_us * 44100 / FRAME_SAMPLES / 10000));
++    resampler_reset();
++  }
++  heap_caps_free(in);
++  heap_caps_free(out);
++}
++
++/* ── Public API ────────────────────────────────────────────────────── */
++
++esp_err_t audio_output_init(void) {
++  ESP_LOGI(TAG, "Initialising USB host audio output (rate=%d)", OUTPUT_RATE);
++
++  s_dev_lock = xSemaphoreCreateMutex();
++  s_events = xQueueCreate(8, sizeof(usbh_event_t));
++  if (!s_dev_lock || !s_events) {
++    return ESP_ERR_NO_MEM;
++  }
++
++  BaseType_t created =
++      xTaskCreatePinnedToCore(usb_lib_task, "usbh_lib", 4096,
++                              xTaskGetCurrentTaskHandle(),
++                              USB_LIB_TASK_PRIORITY, NULL, USB_CORE);
++  if (created != pdPASS) {
++    ESP_LOGE(TAG, "Failed to create USB host task");
++    return ESP_ERR_NO_MEM;
++  }
++  uint32_t installed = 0;
++  xTaskNotifyWait(0, UINT32_MAX, &installed, pdMS_TO_TICKS(5000));
++  if (!installed) {
++    return ESP_FAIL;
++  }
++
++#ifdef CONFIG_USB_HOST_AUDIO_HID_PROBE
++  usbh_hid_probe_start(5, USB_CORE);
++#endif
++
++  const uac_host_driver_config_t uac_cfg = {
++      .create_background_task = true,
++      .task_priority = UAC_TASK_PRIORITY,
++      .stack_size = 4096,
++      .core_id = USB_CORE,
++      .callback = uac_driver_cb,
++      .callback_arg = NULL,
++  };
++  ESP_RETURN_ON_ERROR(uac_host_install(&uac_cfg), TAG, "uac_host_install");
++
++  created = xTaskCreatePinnedToCore(usbh_event_task, "usbh_evt", 4096, NULL,
++                                    UAC_TASK_PRIORITY, NULL, USB_CORE);
++  if (created != pdPASS) {
++    ESP_LOGE(TAG, "Failed to create USB event task");
++    return ESP_ERR_NO_MEM;
++  }
++
++  resampler_setup(44100);
++  resample_benchmark();
++  ESP_LOGI(TAG, "USB host output ready, waiting for a speaker");
++  return ESP_OK;
++}
++
++void audio_output_start(void) {
++  // Started once and left running, like the S/PDIF and USB device backends:
++  // with nothing to hand over to, the task just renders silence when idle.
++  static bool started = false;
++  if (started) {
++    return;
++  }
++  started = true;
++  xTaskCreatePinnedToCore(playback_task, "usbh_play", 4096, NULL,
++                          AUDIO_PLAYBACK_TASK_PRIORITY, NULL, PLAYBACK_CORE);
++}
++
++void audio_output_flush(void) {
++  flush_requested = true;
++}
++
++void audio_output_set_source_rate(int rate) {
++  if (rate > 0 && rate != source_rate) {
++    source_rate = rate;
++    resample_reinit_needed = true;
++  }
++}
++
++uint32_t audio_output_get_hardware_latency_us(void) {
++  // Steady state: the blocking write keeps the ring buffer full, the driver
++  // keeps its transfers queued, and the speaker adds its own buffering. The
++  // last part is not reported by UAC 1.0 devices, hence the Kconfig value.
++  return (uint32_t)(RING_MS + URB_QUEUE_MS + CONFIG_USB_HOST_AUDIO_LATENCY_MS) *
++         1000;
++}
++
++#ifdef CONFIG_USB_HOST_AUDIO_LIVE_QUEUE
++bool audio_output_get_pipeline_us(int64_t *now_us, uint32_t *pipeline_us) {
++  const int64_t now = esp_timer_get_time();
++  portENTER_CRITICAL(&s_pos_mux);
++  const bool anchored = s_anchor_us != 0;
++  int64_t depth = anchored ? s_frames_queued - frames_played_locked(now) : 0;
++  portEXIT_CRITICAL(&s_pos_mux);
++  if (!anchored) {
++    return false; // no speaker: fall back to the modelled latency
++  }
++  if (depth < 0) {
++    depth = 0;
++  }
++  *now_us = now;
++  *pipeline_us = (uint32_t)(depth * 1000000 / OUTPUT_RATE) +
++                 (uint32_t)CONFIG_USB_HOST_AUDIO_LATENCY_MS * 1000;
++  return true;
++}
++#endif
++
++uint32_t audio_output_get_underruns(void) {
++  return s_underruns;
++}
+diff --git a/main/audio/audio_stream_realtime.c b/main/audio/audio_stream_realtime.c
+index dcd3d1f..f356062 100644
+--- a/main/audio/audio_stream_realtime.c
++++ b/main/audio/audio_stream_realtime.c
+@@ -31,7 +31,13 @@
+ #define RESEND_MAX_REQUESTS 16
+ #define RESEND_REPORT_US    1000000
+ 
+-#if CONFIG_FREERTOS_UNICORE
++/* With USB host output, core 1 belongs to the USB host interrupt and tasks,
++ * which must refill an isochronous transfer every few milliseconds. With these
++ * receive tasks beside them, the transfers to a Bose Companion 5 went 12-49 ms
++ * without completing, every few seconds of a realtime stream (an audible gap
++ * each time); on core 0, next to lwIP like the buffered stream's reader, there
++ * were none in 9.5 minutes. */
++#if CONFIG_FREERTOS_UNICORE || CONFIG_AUDIO_OUTPUT_USB_HOST
+ #define AUDIO_TASK_CORE 0
+ #else
+ #define AUDIO_TASK_CORE 1
+diff --git a/main/audio/polyphase_resample.c b/main/audio/polyphase_resample.c
+new file mode 100644
+index 0000000..ec2305e
+--- /dev/null
++++ b/main/audio/polyphase_resample.c
+@@ -0,0 +1,229 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "polyphase_resample.h"
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#ifdef ESP_PLATFORM
++#include "esp_heap_caps.h"
++// The coefficient table and the work buffer are touched for every output
++// sample; internal RAM is markedly faster for that than PSRAM.
++#define FAST_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_INTERNAL)
++#else
++#define FAST_ALLOC(n) malloc(n)
++#endif
++
++#define CHANNELS   2
++#define MAX_PHASES 1024
++
++#ifndef M_PI
++#define M_PI 3.14159265358979323846
++#endif
++
++struct polyphase_resampler {
++  int phases; // L: interpolation factor, output_rate / gcd
++  int step;   // M: decimation factor, input_rate / gcd
++  int taps;   // taps per phase
++
++  // phases x taps coefficients. Row p holds the taps for sub-sample phase p,
++  // oldest input sample first, so a row runs forwards along the work buffer.
++  float *coef;
++
++  // (taps - 1) frames of history followed by the block being converted.
++  float *work;
++
++  int phase;    // phase of the next output sample
++  int in_index; // input frame of the next output sample, relative to the
++                // start of the next block (0 or more)
++};
++
++static uint32_t gcd_u32(uint32_t a, uint32_t b) {
++  while (b) {
++    uint32_t t = a % b;
++    a = b;
++    b = t;
++  }
++  return a;
++}
++
++// Zeroth-order modified Bessel function of the first kind, for the Kaiser
++// window. Only runs while the table is built.
++static double bessel_i0(double x) {
++  double sum = 1.0;
++  double term = 1.0;
++  const double half = x / 2.0;
++  for (int k = 1; k < 64; k++) {
++    term *= (half / k) * (half / k);
++    sum += term;
++    if (term < sum * 1e-12) {
++      break;
++    }
++  }
++  return sum;
++}
++
++// Windowed-sinc prototype lowpass at the oversampled rate (phases x input
++// rate), split into one row per phase.
++//
++// The cutoff sits at the lower of the two Nyquist frequencies. With a Kaiser
++// window at about 70 dB the transition band is 6 kHz wide for 32 taps at
++// 44.1 -> 48 kHz: flat to 19 kHz, -6 dB at 22.05 kHz, full rejection from
++// 25 kHz, so what little a recording has above 19 kHz is the only thing that
++// can image, and it lands above 22 kHz.
++static void build_table(polyphase_resampler_t *rs) {
++  const int L = rs->phases;
++  const int T = rs->taps;
++  const int N = L * T;
++  const int widest = L > rs->step ? L : rs->step;
++  const double cutoff = 0.5 / widest; // cycles per oversampled sample
++  const double beta = 0.1102 * (70.0 - 8.7);
++  const double i0_beta = bessel_i0(beta);
++  const double centre = (N - 1) / 2.0;
++
++  for (int p = 0; p < L; p++) {
++    float *row = rs->coef + (size_t)p * T;
++    double sum = 0.0;
++    for (int j = 0; j < T; j++) {
++      // Tap j of this phase multiplies the input sample j steps back from
++      // the newest, and is prototype tap p + j * L.
++      const int m = p + j * L;
++      const double x = m - centre;
++      const double arg = 2.0 * M_PI * cutoff * x;
++      const double sinc = fabs(arg) < 1e-9 ? 1.0 : sin(arg) / arg;
++      const double r = x / centre;
++      const double window =
++          bessel_i0(beta * sqrt(r * r < 1.0 ? 1.0 - r * r : 0.0)) / i0_beta;
++      const double h = 2.0 * cutoff * L * sinc * window;
++      // Stored reversed, so the row lines up with increasing time.
++      row[T - 1 - j] = (float)h;
++      sum += h;
++    }
++    // Every phase gets exactly unity gain at DC. Left as designed, the gain
++    // would ripple from phase to phase — a faint tone at the phase rate.
++    for (int j = 0; j < T; j++) {
++      row[j] = (float)(row[j] / sum);
++    }
++  }
++}
++
++polyphase_resampler_t *polyphase_resample_create(uint32_t in_rate,
++                                                 uint32_t out_rate, int taps) {
++  if (in_rate == 0 || out_rate == 0 || in_rate == out_rate || taps < 4 ||
++      (taps & 3) != 0) {
++    return NULL;
++  }
++  const uint32_t g = gcd_u32(in_rate, out_rate);
++  if (out_rate / g > MAX_PHASES) {
++    return NULL;
++  }
++
++  polyphase_resampler_t *rs = calloc(1, sizeof(*rs));
++  if (!rs) {
++    return NULL;
++  }
++  rs->phases = (int)(out_rate / g);
++  rs->step = (int)(in_rate / g);
++  rs->taps = taps;
++  rs->coef = FAST_ALLOC((size_t)rs->phases * taps * sizeof(float));
++  rs->work = FAST_ALLOC((size_t)(taps - 1 + POLYPHASE_MAX_IN_FRAMES) *
++                        CHANNELS * sizeof(float));
++  if (!rs->coef || !rs->work) {
++    polyphase_resample_destroy(rs);
++    return NULL;
++  }
++  build_table(rs);
++  polyphase_resample_reset(rs);
++  return rs;
++}
++
++void polyphase_resample_destroy(polyphase_resampler_t *rs) {
++  if (!rs) {
++    return;
++  }
++  free(rs->coef);
++  free(rs->work);
++  free(rs);
++}
++
++void polyphase_resample_reset(polyphase_resampler_t *rs) {
++  if (!rs) {
++    return;
++  }
++  memset(rs->work, 0, (size_t)(rs->taps - 1) * CHANNELS * sizeof(float));
++  rs->phase = 0;
++  rs->in_index = 0;
++}
++
++size_t polyphase_resample_process(polyphase_resampler_t *rs, const int16_t *in,
++                                  size_t in_frames, int16_t *out,
++                                  size_t out_capacity) {
++  if (!rs || in_frames == 0 || in_frames > POLYPHASE_MAX_IN_FRAMES) {
++    return 0;
++  }
++  const int T = rs->taps;
++  const int L = rs->phases;
++  const int M = rs->step;
++  const int n = (int)in_frames;
++
++  // work = [history: T-1 frames][this block: n frames]. Output sample at
++  // block-relative input index i reads work frames i .. i + T - 1, the last
++  // of which is input frame i itself.
++  float *block = rs->work + (size_t)(T - 1) * CHANNELS;
++  for (int i = 0; i < n * CHANNELS; i++) {
++    block[i] = (float)in[i];
++  }
++
++  int phase = rs->phase;
++  int idx = rs->in_index;
++  size_t produced = 0;
++  while (idx < n && produced < out_capacity) {
++    const float *c = rs->coef + (size_t)phase * T;
++    const float *x = rs->work + (size_t)idx * CHANNELS;
++    float left = 0.0f;
++    float right = 0.0f;
++    for (int j = 0; j < T; j += 4) {
++      left += c[j] * x[2 * j] + c[j + 1] * x[2 * j + 2] +
++              c[j + 2] * x[2 * j + 4] + c[j + 3] * x[2 * j + 6];
++      right += c[j] * x[2 * j + 1] + c[j + 1] * x[2 * j + 3] +
++               c[j + 2] * x[2 * j + 5] + c[j + 3] * x[2 * j + 7];
++    }
++    // Round to nearest and saturate.
++    left += left >= 0.0f ? 0.5f : -0.5f;
++    right += right >= 0.0f ? 0.5f : -0.5f;
++    if (left > 32767.0f) {
++      left = 32767.0f;
++    } else if (left < -32768.0f) {
++      left = -32768.0f;
++    }
++    if (right > 32767.0f) {
++      right = 32767.0f;
++    } else if (right < -32768.0f) {
++      right = -32768.0f;
++    }
++    out[produced * 2] = (int16_t)left;
++    out[produced * 2 + 1] = (int16_t)right;
++    produced++;
++
++    // Advance by M/L of an input sample.
++    phase += M;
++    idx += phase / L;
++    phase %= L;
++  }
++
++  // If the output buffer filled before the block was used up, drop the rest
++  // rather than carry a position that points back into this block.
++  if (idx < n) {
++    idx = n;
++  }
++
++  // Carry the position into the next block and keep the last T-1 frames as
++  // its history.
++  rs->phase = phase;
++  rs->in_index = idx - n;
++  memmove(rs->work, rs->work + (size_t)n * CHANNELS,
++          (size_t)(T - 1) * CHANNELS * sizeof(float));
++  return produced;
++}
+diff --git a/main/audio/polyphase_resample.h b/main/audio/polyphase_resample.h
+new file mode 100644
+index 0000000..5637a2e
+--- /dev/null
++++ b/main/audio/polyphase_resample.h
+@@ -0,0 +1,50 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++/**
++ * Fixed-ratio polyphase resampler for interleaved stereo int16.
++ *
++ * For a rational ratio such as 44100 -> 48000 (160/147) every output sample
++ * falls on one of a fixed set of sub-sample phases, so the whole filter bank
++ * can be tabulated once and each output sample is a plain dot product in
++ * single precision — no per-sample double arithmetic, which the FPU on the
++ * ESP32-S3 cannot do and has to emulate.
++ */
++typedef struct polyphase_resampler polyphase_resampler_t;
++
++/**
++ * @param in_rate   input sample rate in Hz
++ * @param out_rate  output sample rate in Hz
++ * @param taps      taps per phase, a multiple of 4 (32 is a good default)
++ * @return NULL if the rates are equal, the ratio needs more than 1024
++ *         phases, or memory runs out.
++ */
++polyphase_resampler_t *polyphase_resample_create(uint32_t in_rate,
++                                                 uint32_t out_rate, int taps);
++
++void polyphase_resample_destroy(polyphase_resampler_t *rs);
++
++/** Forget the filter history (after a flush or a seek). */
++void polyphase_resample_reset(polyphase_resampler_t *rs);
++
++/**
++ * Convert a block. Any block length is accepted; the fractional position is
++ * carried from one call to the next, so output lengths vary by a frame.
++ *
++ * @param in            interleaved stereo input
++ * @param in_frames     frames in @p in, at most POLYPHASE_MAX_IN_FRAMES
++ * @param out           interleaved stereo output
++ * @param out_capacity  frames that fit in @p out
++ * @return frames written to @p out
++ */
++size_t polyphase_resample_process(polyphase_resampler_t *rs, const int16_t *in,
++                                  size_t in_frames, int16_t *out,
++                                  size_t out_capacity);
++
++/** Largest input block polyphase_resample_process() takes. */
++#define POLYPHASE_MAX_IN_FRAMES 1024
+diff --git a/main/audio/usbh_hid_probe.c b/main/audio/usbh_hid_probe.c
+new file mode 100644
+index 0000000..be09109
+--- /dev/null
++++ b/main/audio/usbh_hid_probe.c
+@@ -0,0 +1,273 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++/**
++ * Listens to the HID interface of the USB speaker and logs what it says.
++ *
++ * A speaker with controls of its own (the Bose Companion 5 has a touch pad
++ * and a volume ring) keeps them out of its audio controls: its mute and
++ * volume read the same whatever is done on the pod. If it reports them at
++ * all, it is on the HID interface it also carries. This is the tool to find
++ * out: it dumps the HID report descriptor and every input report that
++ * differs from the previous one.
++ *
++ * It is a second USB host client next to the UAC driver's and only claims
++ * the HID interface, which the UAC driver leaves alone.
++ */
++
++#include "usbh_hid_probe.h"
++
++#include "esp_log.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "usb/usb_host.h"
++#include <inttypes.h>
++#include <stdio.h>
++#include <string.h>
++
++#define TAG "usbh_hid"
++
++#define USB_CLASS_HID_CODE   0x03
++#define DESC_TYPE_INTERFACE  0x04
++#define DESC_TYPE_ENDPOINT   0x05
++#define DESC_TYPE_HID        0x21
++#define DESC_TYPE_HID_REPORT 0x22
++#define MAX_REPORT_DESC      256
++#define MAX_REPORT           64
++
++static usb_host_client_handle_t s_client;
++static usb_device_handle_t s_dev;
++static usb_transfer_t *s_ctrl;
++static usb_transfer_t *s_in;
++static uint8_t s_iface;
++static bool s_claimed;
++static volatile uint8_t s_new_addr; // set by the event callback
++static volatile bool s_gone;
++static bool s_in_pending;
++static bool s_ctrl_pending;
++
++static uint8_t s_last[MAX_REPORT];
++static int s_last_len = -1;
++static uint32_t s_reports;
++static uint32_t s_logged;
++
++static void hex_line(const char *what, const uint8_t *p, int len) {
++  char line[3 * 32 + 1];
++  for (int off = 0; off < len; off += 32) {
++    int n = 0;
++    for (int i = off; i < len && i < off + 32; i++) {
++      n += snprintf(line + n, sizeof(line) - n, "%02x ", p[i]);
++    }
++    ESP_LOGI(TAG, "%s[%03d] %s", what, off, line);
++  }
++}
++
++static void in_cb(usb_transfer_t *t) {
++  s_in_pending = false;
++  if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
++    if (t->status != USB_TRANSFER_STATUS_NO_DEVICE &&
++        t->status != USB_TRANSFER_STATUS_CANCELED) {
++      ESP_LOGW(TAG, "Input transfer status %d", t->status);
++    }
++    return;
++  }
++  s_reports++;
++  const int len = t->actual_num_bytes;
++  if (len != s_last_len || memcmp(t->data_buffer, s_last, (size_t)len) != 0) {
++    // Cap the log in case the device streams changing reports.
++    if (s_logged++ < 400) {
++      ESP_LOGI(TAG, "report #%" PRIu32 " (%d bytes)", s_reports, len);
++      hex_line("REPORT", t->data_buffer, len);
++    }
++    s_last_len = len;
++    memcpy(s_last, t->data_buffer, (size_t)(len > MAX_REPORT ? MAX_REPORT : len));
++  }
++  if (!s_gone && usb_host_transfer_submit(t) == ESP_OK) {
++    s_in_pending = true;
++  }
++}
++
++static void ctrl_cb(usb_transfer_t *t) {
++  s_ctrl_pending = false;
++  if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
++    ESP_LOGW(TAG, "Report descriptor request status %d", t->status);
++    return;
++  }
++  const int len = t->actual_num_bytes - (int)sizeof(usb_setup_packet_t);
++  ESP_LOGI(TAG, "HID report descriptor, %d bytes", len);
++  if (len > 0) {
++    hex_line("RDESC", t->data_buffer + sizeof(usb_setup_packet_t), len);
++  }
++}
++
++static void close_device(void) {
++  if (!s_dev) {
++    return;
++  }
++  // Transfers still in flight complete with NO_DEVICE or CANCELED through
++  // the client's event handling, so give them a few rounds before freeing.
++  for (int i = 0; i < 20 && (s_in_pending || s_ctrl_pending); i++) {
++    usb_host_client_handle_events(s_client, pdMS_TO_TICKS(50));
++  }
++  if (s_claimed) {
++    usb_host_interface_release(s_client, s_dev, s_iface);
++    s_claimed = false;
++  }
++  if (s_in && !s_in_pending) {
++    usb_host_transfer_free(s_in);
++  }
++  if (s_ctrl && !s_ctrl_pending) {
++    usb_host_transfer_free(s_ctrl);
++  }
++  s_in = NULL;
++  s_ctrl = NULL;
++  usb_host_device_close(s_client, s_dev);
++  s_dev = NULL;
++  ESP_LOGI(TAG, "HID interface closed after %" PRIu32 " reports", s_reports);
++}
++
++static void open_device(uint8_t addr) {
++  if (s_dev) {
++    return;
++  }
++  if (usb_host_device_open(s_client, addr, &s_dev) != ESP_OK) {
++    s_dev = NULL;
++    return;
++  }
++  const usb_config_desc_t *cfg;
++  if (usb_host_get_active_config_descriptor(s_dev, &cfg) != ESP_OK) {
++    close_device();
++    return;
++  }
++
++  // Walk the configuration for an HID interface, its HID descriptor (for the
++  // report descriptor length) and its interrupt IN endpoint.
++  const uint8_t *p = (const uint8_t *)cfg;
++  int iface = -1;
++  int report_len = 0;
++  int ep_addr = 0;
++  int ep_mps = 0;
++  bool in_hid = false;
++  for (int off = 0; off + 2 <= cfg->wTotalLength && p[off] >= 2;
++       off += p[off]) {
++    const uint8_t *d = p + off;
++    if (d[1] == DESC_TYPE_INTERFACE) {
++      in_hid = d[5] == USB_CLASS_HID_CODE && iface < 0;
++      if (in_hid) {
++        iface = d[2];
++      }
++    } else if (in_hid && d[1] == DESC_TYPE_HID && d[0] >= 9) {
++      report_len = d[7] | (d[8] << 8);
++    } else if (in_hid && d[1] == DESC_TYPE_ENDPOINT && ep_addr == 0 &&
++               (d[2] & 0x80) && (d[3] & 0x03) == 0x03) {
++      ep_addr = d[2];
++      ep_mps = d[4] | (d[5] << 8);
++    }
++  }
++  if (iface < 0 || ep_addr == 0) {
++    ESP_LOGI(TAG, "Device at address %d has no HID input interface", addr);
++    close_device();
++    return;
++  }
++  ESP_LOGI(TAG, "HID interface %d: input endpoint 0x%02x, %d bytes, report "
++                "descriptor %d bytes",
++           iface, ep_addr, ep_mps, report_len);
++
++  s_iface = (uint8_t)iface;
++  esp_err_t err = usb_host_interface_claim(s_client, s_dev, s_iface, 0);
++  if (err != ESP_OK) {
++    ESP_LOGW(TAG, "Could not claim the HID interface: %s", esp_err_to_name(err));
++    close_device();
++    return;
++  }
++  s_claimed = true;
++  s_reports = 0;
++  s_logged = 0;
++  s_last_len = -1;
++
++  if (report_len <= 0 || report_len > MAX_REPORT_DESC) {
++    report_len = MAX_REPORT_DESC;
++  }
++  if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + MAX_REPORT_DESC, 0,
++                              &s_ctrl) == ESP_OK) {
++    usb_setup_packet_t *setup = (usb_setup_packet_t *)s_ctrl->data_buffer;
++    setup->bmRequestType = 0x81; // device to host, standard, interface
++    setup->bRequest = 0x06;      // GET_DESCRIPTOR
++    setup->wValue = DESC_TYPE_HID_REPORT << 8;
++    setup->wIndex = s_iface;
++    setup->wLength = (uint16_t)report_len;
++    s_ctrl->num_bytes = (int)sizeof(usb_setup_packet_t) + report_len;
++    s_ctrl->device_handle = s_dev;
++    s_ctrl->bEndpointAddress = 0;
++    s_ctrl->callback = ctrl_cb;
++    s_ctrl->timeout_ms = 1000;
++    if (usb_host_transfer_submit_control(s_client, s_ctrl) == ESP_OK) {
++      s_ctrl_pending = true;
++    }
++  }
++
++  const int in_size = ep_mps > 0 && ep_mps <= MAX_REPORT ? ep_mps : MAX_REPORT;
++  if (usb_host_transfer_alloc((size_t)in_size, 0, &s_in) == ESP_OK) {
++    s_in->num_bytes = in_size;
++    s_in->device_handle = s_dev;
++    s_in->bEndpointAddress = (uint8_t)ep_addr;
++    s_in->callback = in_cb;
++    s_in->timeout_ms = 0;
++    if (usb_host_transfer_submit(s_in) == ESP_OK) {
++      s_in_pending = true;
++    } else {
++      ESP_LOGW(TAG, "Could not start reading the input endpoint");
++    }
++  }
++}
++
++static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg) {
++  (void)arg;
++  if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
++    s_new_addr = msg->new_dev.address;
++  } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
++    s_gone = true;
++  }
++}
++
++static void probe_task(void *arg) {
++  (void)arg;
++  const usb_host_client_config_t cfg = {
++      .is_synchronous = false,
++      .max_num_event_msg = 5,
++      .async = {.client_event_callback = client_event_cb, .callback_arg = NULL},
++  };
++  if (usb_host_client_register(&cfg, &s_client) != ESP_OK) {
++    ESP_LOGE(TAG, "Could not register a USB host client");
++    vTaskDelete(NULL);
++    return;
++  }
++  ESP_LOGI(TAG, "Listening for an HID interface on the USB speaker");
++  // A device that enumerated before this client registered raises no event.
++  uint8_t addrs[4];
++  int found = 0;
++  if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &found) == ESP_OK &&
++      found > 0) {
++    vTaskDelay(pdMS_TO_TICKS(500));
++    open_device(addrs[0]);
++  }
++  while (true) {
++    usb_host_client_handle_events(s_client, portMAX_DELAY);
++    if (s_gone) {
++      close_device();
++      s_gone = false;
++    }
++    if (s_new_addr) {
++      const uint8_t addr = s_new_addr;
++      s_new_addr = 0;
++      // Let the UAC driver open the device and select the stream first.
++      vTaskDelay(pdMS_TO_TICKS(500));
++      open_device(addr);
++    }
++  }
++}
++
++void usbh_hid_probe_start(int priority, int core) {
++  xTaskCreatePinnedToCore(probe_task, "usbh_hid", 4096, NULL,
++                          (UBaseType_t)priority, NULL, core);
++}
+diff --git a/main/audio/usbh_hid_probe.h b/main/audio/usbh_hid_probe.h
+new file mode 100644
+index 0000000..3711899
+--- /dev/null
++++ b/main/audio/usbh_hid_probe.h
+@@ -0,0 +1,11 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++/**
++ * Start logging the HID interface of whatever USB speaker is attached: its
++ * report descriptor, then every input report that differs from the last.
++ * Call after usb_host_install(). Diagnostic only; see usbh_hid_probe.c.
++ */
++void usbh_hid_probe_start(int priority, int core);
+diff --git a/main/dacp_client.c b/main/dacp_client.c
+index 4563dad..e255dc1 100644
+--- a/main/dacp_client.c
++++ b/main/dacp_client.c
+@@ -301,6 +301,10 @@ void dacp_send_playpause(void) {
+   send_dacp_request("playpause");
+ }
+ 
++void dacp_send_pause(void) {
++  send_dacp_request("pause");
++}
++
+ void dacp_send_next(void) {
+   send_dacp_request("nextitem");
+ }
+diff --git a/main/dacp_client.h b/main/dacp_client.h
+index 6d4aab0..4f47a55 100644
+--- a/main/dacp_client.h
++++ b/main/dacp_client.h
+@@ -53,6 +53,12 @@ void dacp_clear_session(void);
+  */
+ void dacp_send_playpause(void);
+ 
++/**
++ * Send pause to the AirPlay client. Unlike play/pause this is not a toggle,
++ * so it is safe to send without knowing whether the client is playing.
++ */
++void dacp_send_pause(void);
++
+ /**
+  * Send next track command to the AirPlay client.
+  */
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index 33ec4d5..d30ffde 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -16,6 +16,11 @@ dependencies:
+     version: "^1.2.3"
+     rules:
+       - if: "idf_version >=5.0 && (target in [esp32s2, esp32s3, esp32p4])"
++  # USB host audio output (CONFIG_AUDIO_OUTPUT_USB_HOST)
++  espressif/usb_host_uac:
++    version: "^1.5.1"
++    rules:
++      - if: "idf_version >=6.0 && (target in [esp32s2, esp32s3, esp32p4])"
+   # The W5500 driver moved out of esp_eth into its own managed component in
+   # ESP-IDF 6.0; see main/network/ethernet.c.
+   espressif/w5500:
+diff --git a/platformio.ini b/platformio.ini
+index 809d97e..1691303 100644
+--- a/platformio.ini
++++ b/platformio.ini
+@@ -63,6 +63,18 @@ extends = env:esp32s3
+ board_build.cmake_extra_args =
+     "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.uac"
+ 
++; ESP32-S3 as USB host, streaming to a USB speaker (e.g. Bose Companion 5)
++[env:esp32s3-usbh]
++extends = env:esp32s3
++board_build.cmake_extra_args =
++    "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.usbh"
++
++; Same, plus a log of the speaker's HID interface (diagnostic)
++[env:esp32s3-usbh-hidprobe]
++extends = env:esp32s3
++board_build.cmake_extra_args =
++    "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.usbh;config/sdkconfig.defaults.usbh-hidprobe"
++
+ [env:esp32s3-jtag]
+ extends = env:esp32s3
+ upload_protocol = esp-builtin

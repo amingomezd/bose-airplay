@@ -1,0 +1,7 @@
+build/
+dist/
+private/
+.venv/
+.venv-pio/
+__pycache__/
+.DS_Store

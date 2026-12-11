@@ -1,0 +1,23 @@
+Device 05a7:1020  bcdUSB=0100 class=0 ep0mps=8 bcdDevice=0100 configs=1
+Config: wTotalLength=146 bNumInterfaces=3 bmAttributes=0xc0 bMaxPower=0 mA
+RAW: 09029200030100c00009040000000101000009240100012c0001010c240201010100063f0000000e24060301010300000000000000092403040103000300090401000001020000090401010101020000072401010101000b2402010602100180bb0009050109400201000007250101000000090402000203000000092110010001222e000705830340000107050303400001
+
+
+INTERFACE 0 alt 0: AudioControl (class 1/1/0), endpoints=0
+  AC HEADER bcdADC=1.00 total=44 streaming ifaces=[1]
+  INPUT TERMINAL id=1 type=0x0101 (USB streaming) channels=6 config=0x003f (L+R+C+LFE+Ls+Rs)
+  FEATURE UNIT id=3 source=1 controlSize=1 master:Mute/Volume ch1:- ch2:- ch3:- ch4:- ch5:- ch6:-
+  OUTPUT TERMINAL id=4 type=0x0301 (Speaker) source=3
+
+INTERFACE 1 alt 0: AudioStreaming (class 1/2/0), endpoints=0
+
+INTERFACE 1 alt 1: AudioStreaming (class 1/2/0), endpoints=1
+  AS GENERAL terminalLink=1 delay=1 formatTag=0x0001 (PCM)
+  FORMAT TYPE 1: channels=6 subframe=2 bytes bits=16 rates=[48000 Hz]
+  ENDPOINT 0x01 (OUT) ISOCHRONOUS sync=ADAPTIVE bRefresh=0 bSynchAddress=0x00 wMaxPacketSize=576 bInterval=1
+    CS ENDPOINT attributes=0x01 (SamplingFreqControl) lockDelayUnits=0 lockDelay=0
+
+INTERFACE 2 alt 0: HID (class 3/0/0), endpoints=2
+  HID bcdHID=1.10 reportDescLen=46
+  ENDPOINT 0x83 (IN) interrupt wMaxPacketSize=64 bInterval=1
+  ENDPOINT 0x03 (OUT) interrupt wMaxPacketSize=64 bInterval=1
