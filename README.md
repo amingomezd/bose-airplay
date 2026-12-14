@@ -101,6 +101,8 @@ Open the board's web page, choose `bose-airplay-esp32s3-update.bin` under **Firm
 | Speaker USB cable unplugged while playing | The board ends the AirPlay session and your phone stops |
 | Cable plugged back in | The board opens the speakers again by itself (about 2 s); choose it again and press play |
 | Speakers turned off from their control pod | Playback continues: the Companion 5 does not report this over USB |
+| Nothing playing for 30 s | The board stops the USB stream. The speakers stay on (green light) and play again as soon as you send audio |
+| Nothing playing for 1 hour | The board also suspends the USB bus, like a sleeping computer, and the speakers go to standby (red light). When audio arrives they wake up muted (amber): touch the control pod once to unmute |
 
 ## Troubleshooting
 

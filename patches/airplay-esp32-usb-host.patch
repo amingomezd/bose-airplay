@@ -69,7 +69,7 @@ index 2ec3fc0..68b2cfb 100644
      list(APPEND SRC_FILES "audio/audio_output.c")
      list(APPEND SRC_FILES "audio/audio_delay.c")
 diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
-index 80e5b29..4306077 100644
+index 80e5b29..d23be30 100644
 --- a/main/Kconfig.projbuild
 +++ b/main/Kconfig.projbuild
 @@ -188,6 +188,19 @@ menu "Airplay ESP Configuration"
@@ -92,7 +92,7 @@ index 80e5b29..4306077 100644
      endchoice
  
      config SOFTWARE_EQ
-@@ -287,6 +300,42 @@ menu "Airplay ESP Configuration"
+@@ -287,6 +300,68 @@ menu "Airplay ESP Configuration"
  
      endmenu
  
@@ -122,6 +122,32 @@ index 80e5b29..4306077 100644
 +            model has proved itself on the hardware in question; the model
 +            runs and is logged either way.
 +
++    config USB_HOST_AUDIO_IDLE_STOP_S
++        int "Stop the USB stream after this many seconds of silence (0: never)"
++        depends on AUDIO_OUTPUT_USB_HOST
++        range 0 3600
++        default 30
++        help
++            A computer stops streaming to a USB speaker soon after the last
++            sound, and speakers with an automatic standby (the Bose Companion
++            5 among them) count their idle time from then. Streaming digital
++            silence instead keeps them awake for good. After this long with
++            nothing but silence to play, the stream is stopped (the speaker's
++            interface goes back to its zero-bandwidth setting); the first
++            audible block starts it again.
++
++    config USB_HOST_AUDIO_BUS_SUSPEND_S
++        int "Suspend the USB bus after this many seconds of silence (0: never)"
++        depends on AUDIO_OUTPUT_USB_HOST && USB_HOST_AUDIO_IDLE_STOP_S > 0
++        range 0 86400
++        default 3600
++        help
++            Some speakers only go to standby once the bus is suspended, as when
++            a computer sleeps. The Bose Companion 5 then comes back muted
++            (amber) until its control pod is touched, which nothing on USB can
++            undo, so this is much longer than the stream stop above. The first
++            audible block resumes the bus.
++
 +    config USB_HOST_AUDIO_HID_PROBE
 +        bool "Log the USB speaker's HID interface (diagnostic)"
 +        depends on AUDIO_OUTPUT_USB_HOST
@@ -137,10 +163,10 @@ index 80e5b29..4306077 100644
  
 diff --git a/main/audio/audio_output_usbh.c b/main/audio/audio_output_usbh.c
 new file mode 100644
-index 0000000..6286e9b
+index 0000000..56886e7
 --- /dev/null
 +++ b/main/audio/audio_output_usbh.c
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,1064 @@
 +// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
@@ -262,6 +288,13 @@ index 0000000..6286e9b
 +static SemaphoreHandle_t s_dev_lock;
 +static uac_host_device_handle_t s_dev;
 +static uint8_t s_channels;
++/* The stream is stopped for being idle (see CONFIG_USB_HOST_AUDIO_IDLE_STOP_S).
++ * Written under s_dev_lock; read without it by the playback task, which is
++ * the only one to stop or restart the stream. */
++static volatile bool s_stream_stopped;
++/* The root port is suspended for being idle (CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S).
++ * Written under s_dev_lock. */
++static bool s_bus_suspended;
 +
 +static volatile bool flush_requested = false;
 +static volatile int source_rate = 44100;
@@ -591,6 +624,16 @@ index 0000000..6286e9b
 +  return best;
 +}
 +
++// A speaker that enumerates muted has to be unmuted by the host or nothing
++// is heard.
++static void unmute_if_needed(uac_host_device_handle_t handle) {
++  bool mute = false;
++  if (uac_host_device_get_mute(handle, &mute) == ESP_OK && mute) {
++    esp_err_t err = uac_host_device_set_mute(handle, false);
++    ESP_LOGI(TAG, "Speaker was muted, unmute: %s", esp_err_to_name(err));
++  }
++}
++
 +static void open_speaker(uint8_t addr, uint8_t iface) {
 +  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
 +  bool busy = s_dev != NULL;
@@ -652,13 +695,8 @@ index 0000000..6286e9b
 +  }
 +
 +  // Volume is applied in software from the AirPlay level; the speaker's own
-+  // USB volume is left where it was. A speaker that enumerates muted has to
-+  // be unmuted by the host or nothing is heard.
-+  bool mute = false;
-+  if (uac_host_device_get_mute(handle, &mute) == ESP_OK && mute) {
-+    err = uac_host_device_set_mute(handle, false);
-+    ESP_LOGI(TAG, "Speaker was muted, unmute: %s", esp_err_to_name(err));
-+  }
++  // USB volume is left where it was.
++  unmute_if_needed(handle);
 +  uint8_t volume = 0;
 +  if (uac_host_device_get_volume(handle, &volume) == ESP_OK) {
 +    ESP_LOGI(TAG, "Speaker USB volume: %d%%", volume);
@@ -667,6 +705,8 @@ index 0000000..6286e9b
 +  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
 +  s_channels = channels;
 +  s_dev = handle;
++  s_stream_stopped = false;
++  s_bus_suspended = false; // a device that enumerated is on a live bus
 +  xSemaphoreGive(s_dev_lock);
 +  ESP_LOGI(TAG, "Streaming to USB speaker: %d ch, %d bit, %d Hz", channels,
 +           OUTPUT_BITS, OUTPUT_RATE);
@@ -704,6 +744,7 @@ index 0000000..6286e9b
 +  if (s_dev == handle) {
 +    s_dev = NULL;
 +    s_channels = 0;
++    s_stream_stopped = false;
 +  }
 +  xSemaphoreGive(s_dev_lock);
 +  uac_host_device_close(handle);
@@ -761,7 +802,7 @@ index 0000000..6286e9b
 +static bool speaker_write(const int16_t *stereo, size_t frames, int16_t *out) {
 +  bool ok = false;
 +  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
-+  if (s_dev != NULL) {
++  if (s_dev != NULL && !s_stream_stopped) {
 +    const size_t ch = s_channels;
 +    const int16_t *data = stereo;
 +    if (ch != 2) {
@@ -864,6 +905,100 @@ index 0000000..6286e9b
 +  return ok;
 +}
 +
++#if CONFIG_USB_HOST_AUDIO_IDLE_STOP_S > 0
++/* Idle stop, in two stages.
++ *
++ * A computer stops streaming to a USB speaker soon after the last sound;
++ * streamed digital silence would look like playback to the speaker forever.
++ * So after CONFIG_USB_HOST_AUDIO_IDLE_STOP_S of nothing but silence the
++ * stream is stopped: the interface goes back to its zero-bandwidth alternate
++ * setting. The Bose Companion 5 stays on (green) like that and plays again at
++ * once.
++ *
++ * It only goes to standby (red) once the bus is suspended, as when a computer
++ * sleeps, and it comes back from that muted (amber) until its control pod is
++ * touched, which nothing on USB can undo. So the bus is suspended only after
++ * the much longer CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S.
++ *
++ * The first audible block undoes both, bus first. */
++#define IDLE_STOP_US ((int64_t)CONFIG_USB_HOST_AUDIO_IDLE_STOP_S * 1000000)
++#define BUS_SUSPEND_US ((int64_t)CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S * 1000000)
++
++
++// Wait for the root port to reach the given state; the library carries out
++// suspend and resume in its own task. A resume takes about 30 ms (20 ms of
++// resume signalling, 10 ms of recovery).
++static bool root_port_wait(bool suspended) {
++  for (int i = 0; i < 50; i++) {
++    usb_host_lib_info_t info;
++    if (usb_host_lib_info(&info) == ESP_OK &&
++        info.root_port_suspended == suspended) {
++      return true;
++    }
++    vTaskDelay(pdMS_TO_TICKS(10));
++  }
++  return false;
++}
++
++static bool block_is_silent(const int16_t *stereo, size_t frames) {
++  for (size_t i = 0; i < frames * 2; i++) {
++    if (stereo[i] != 0) {
++      return false;
++    }
++  }
++  return true;
++}
++
++static void speaker_stop_stream(void) {
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  if (s_dev != NULL && !s_stream_stopped) {
++    esp_err_t err = uac_host_device_suspend(s_dev);
++    if (err == ESP_OK) {
++      s_stream_stopped = true;
++    }
++    ESP_LOGI(TAG, "Silent for %d s: USB stream stopped: %s",
++             CONFIG_USB_HOST_AUDIO_IDLE_STOP_S, esp_err_to_name(err));
++  }
++  xSemaphoreGive(s_dev_lock);
++}
++
++// Only with the stream stopped: no transfer may be in flight.
++static void speaker_suspend_bus(void) {
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  if (s_dev != NULL && s_stream_stopped && !s_bus_suspended) {
++    esp_err_t err = usb_host_lib_root_port_suspend();
++    s_bus_suspended = err == ESP_OK && root_port_wait(true);
++    ESP_LOGI(TAG,
++             "Silent for %d s: USB bus %s (%s), the speaker can go to standby",
++             CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S,
++             s_bus_suspended ? "suspended" : "NOT suspended",
++             esp_err_to_name(err));
++  }
++  xSemaphoreGive(s_dev_lock);
++}
++
++static void speaker_wake(void) {
++  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
++  if (s_dev != NULL && s_stream_stopped) {
++    if (s_bus_suspended) {
++      esp_err_t bus = usb_host_lib_root_port_resume();
++      bool awake = bus == ESP_OK && root_port_wait(false);
++      s_bus_suspended = !awake;
++      ESP_LOGI(TAG, "Audio again: USB bus %s (%s)",
++               awake ? "resumed" : "NOT resumed", esp_err_to_name(bus));
++    }
++    esp_err_t err = uac_host_device_resume(s_dev);
++    if (err == ESP_OK) {
++      s_stream_stopped = false;
++      unmute_if_needed(s_dev);
++    }
++    ESP_LOGI(TAG, "Audio again: USB stream restarted: %s",
++             esp_err_to_name(err));
++  }
++  xSemaphoreGive(s_dev_lock);
++}
++#endif
++
 +static void playback_task(void *arg) {
 +  (void)arg;
 +  int16_t *pcm = malloc((size_t)(FRAME_SAMPLES + 1) * 2 * sizeof(int16_t));
@@ -883,6 +1018,9 @@ index 0000000..6286e9b
 +  // Stand-in clock for when nothing is draining the audio: the output time
 +  // already "played" by discarded blocks. See the pacing below.
 +  int64_t discard_clock_us = esp_timer_get_time();
++#if CONFIG_USB_HOST_AUDIO_IDLE_STOP_S > 0
++  int64_t silent_since_us = 0; // start of the current run of silence, or 0
++#endif
 +
 +  while (true) {
 +    if (resample_reinit_needed) {
@@ -920,6 +1058,24 @@ index 0000000..6286e9b
 +    if (t2 - t1 > s_stats.dsp_max_us) {
 +      s_stats.dsp_max_us = (int32_t)(t2 - t1);
 +    }
++
++#if CONFIG_USB_HOST_AUDIO_IDLE_STOP_S > 0
++    if (samples > 0 && !block_is_silent(play_buf, play_samples)) {
++      silent_since_us = 0;
++      if (s_stream_stopped) {
++        speaker_wake();
++      }
++    } else if (silent_since_us == 0) {
++      silent_since_us = t0;
++    } else if (!s_stream_stopped) {
++      if (t0 - silent_since_us >= IDLE_STOP_US) {
++        speaker_stop_stream();
++      }
++    } else if (BUS_SUSPEND_US > 0 && !s_bus_suspended &&
++               t0 - silent_since_us >= BUS_SUSPEND_US) {
++      speaker_suspend_bus();
++    }
++#endif
 +
 +    if (speaker_write(play_buf, play_samples, out)) {
 +      // The driver's ring buffer provides the pacing: the write blocks until

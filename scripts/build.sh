@@ -40,6 +40,9 @@ git apply "$PATCH"
 
 # 3. Firmware and web interface (SPIFFS) images.
 echo "==> Building firmware (environment $ENV_NAME); the first build takes several minutes"
+# The generated configuration survives between builds and would hide any
+# option the patch has added since; rebuild it from the defaults every time.
+rm -f "sdkconfig.$ENV_NAME"
 pio run -e "$ENV_NAME"
 pio run -e "$ENV_NAME" -t buildfs
 

@@ -59,6 +59,15 @@ about 4 ms on every Wi-Fi burst for lwIP, and 12–49 ms every few seconds for t
 an AirPlay realtime stream (video apps such as YouTube use this mode; music apps use buffered
 mode). Either way the gap is audible.
 
+**Standby.** A computer stops streaming to a USB speaker soon after the last
+sound; streaming digital silence instead would keep the Companion 5 awake for good. After
+30 s of silence the board stops the stream (the speaker's interface goes back to its
+zero-bandwidth setting). The speaker stays on like that: tested for over 19 minutes. It only
+goes to standby (red) once the USB bus is suspended, as when a computer sleeps, and it comes
+back from standby muted (amber) until the control pod is touched, which nothing on USB can
+undo. So the board suspends the bus only after an hour of silence. Both times are build
+options: `CONFIG_USB_HOST_AUDIO_IDLE_STOP_S` and `CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S`.
+
 **Unplugging the speaker.** An iPhone offers no remote-control channel (DACP) to this receiver,
 so it cannot be asked to pause. When the speaker is unplugged, the board ends the AirPlay
 session instead, and the phone stops.
