@@ -85,6 +85,14 @@ Bose USB cable ──► OTG adapter ──► USB port   (audio)
 Turn the speakers on. On your iPhone or Mac, open the AirPlay menu (Control Center, or the
 AirPlay icon in an app) and choose **ESP32 AirPlay**.
 
+**From a Mac, play music from the Music app's own AirPlay button**, not by choosing the speaker
+as the Mac's sound output. The Music app sends each song ahead of time (AirPlay 2 buffered
+mode), so play, pause and skip respond at once, as they do from an iPhone. The Mac's sound
+output (Control Center → Sound) streams in real time with about two seconds of delay built in
+by macOS: every play, pause or skip takes that long, and video apps hold the picture back by the
+same amount so it stays in sync. That delay comes from the Mac and cannot be shortened on the
+board.
+
 To rename it, open the board's web page: **http://esp32-airplay.local**, or its IP address, which
 your router shows.
 
