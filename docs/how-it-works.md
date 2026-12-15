@@ -100,7 +100,11 @@ only measured that moving them stops it.
 - **Stereo only.** The firmware advertises 2 channels and plays them on the front left and right
   speakers. Receiving 5.1 over AirPlay 2 would mean rewriting the advertisement, negotiation,
   decoder and the whole audio chain.
-- AirPlay volume is applied in software; the speaker's own USB volume is left as it is.
+- AirPlay volume is applied in software; the speaker's own USB volume is left as it is (the
+  Companion 5 powers up at 57 %, which is only -1.35 dB). `CONFIG_USB_HOST_AUDIO_SPEAKER_VOLUME`
+  can set it on connect, but is off: with it at 100 % the speaker once stayed silent with its
+  light green, and it is not known whether the setting was the cause. For the loudest output,
+  keep the phone's volume high and set the level with the control pod's knob.
 - The speaker's own latency (`CONFIG_USB_HOST_AUDIO_LATENCY_MS`, 20 ms) is an estimate. It only
   matters for multi-room or video sync.
 - If the USB transfers ever stall again, the queue model's correction makes the timing error

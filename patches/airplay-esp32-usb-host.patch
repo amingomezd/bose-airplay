@@ -69,7 +69,7 @@ index 2ec3fc0..68b2cfb 100644
      list(APPEND SRC_FILES "audio/audio_output.c")
      list(APPEND SRC_FILES "audio/audio_delay.c")
 diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
-index 80e5b29..d23be30 100644
+index 80e5b29..2d81ac7 100644
 --- a/main/Kconfig.projbuild
 +++ b/main/Kconfig.projbuild
 @@ -188,6 +188,19 @@ menu "Airplay ESP Configuration"
@@ -92,7 +92,7 @@ index 80e5b29..d23be30 100644
      endchoice
  
      config SOFTWARE_EQ
-@@ -287,6 +300,68 @@ menu "Airplay ESP Configuration"
+@@ -287,6 +300,82 @@ menu "Airplay ESP Configuration"
  
      endmenu
  
@@ -121,6 +121,20 @@ index 80e5b29..d23be30 100644
 +            the engine step, which is audible, so it stays off until the
 +            model has proved itself on the hardware in question; the model
 +            runs and is logged either way.
++
++    config USB_HOST_AUDIO_SPEAKER_VOLUME
++        int "Speaker USB volume to set on connect, in percent (0: leave it)"
++        depends on AUDIO_OUTPUT_USB_HOST
++        range 0 100
++        default 0
++        help
++            A USB speaker has its own volume control, in series with the
++            AirPlay volume (applied in software). A computer moves it with its
++            volume slider; nothing does here, so wherever the speaker powers
++            up caps how loud AirPlay can play (57 % on a Bose Companion 5,
++            which is -1.35 dB).
++            It is set to this value each time the speaker connects. The
++            speaker's own knob, if any, still works on top.
 +
 +    config USB_HOST_AUDIO_IDLE_STOP_S
 +        int "Stop the USB stream after this many seconds of silence (0: never)"
@@ -163,10 +177,10 @@ index 80e5b29..d23be30 100644
  
 diff --git a/main/audio/audio_output_usbh.c b/main/audio/audio_output_usbh.c
 new file mode 100644
-index 0000000..56886e7
+index 0000000..197cfba
 --- /dev/null
 +++ b/main/audio/audio_output_usbh.c
-@@ -0,0 +1,1064 @@
+@@ -0,0 +1,1082 @@
 +// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +
@@ -634,6 +648,19 @@ index 0000000..56886e7
 +  }
 +}
 +
++static void log_speaker_volume(uac_host_device_handle_t handle,
++                               const char *what) {
++  uint8_t percent = 0;
++  int16_t db_q8 = 0;
++  bool have_percent = uac_host_device_get_volume(handle, &percent) == ESP_OK;
++  bool have_db = uac_host_device_get_volume_db(handle, &db_q8) == ESP_OK;
++  if (have_percent && have_db) {
++    ESP_LOGI(TAG, "%s: %d%% (%.2f dB)", what, percent, db_q8 / 256.0);
++  } else if (have_percent) {
++    ESP_LOGI(TAG, "%s: %d%%", what, percent);
++  }
++}
++
 +static void open_speaker(uint8_t addr, uint8_t iface) {
 +  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
 +  bool busy = s_dev != NULL;
@@ -694,13 +721,18 @@ index 0000000..56886e7
 +    return;
 +  }
 +
-+  // Volume is applied in software from the AirPlay level; the speaker's own
-+  // USB volume is left where it was.
++  // The AirPlay volume is applied in software. The speaker's own USB volume
++  // is a second attenuator in series, which a computer drives from its volume
++  // slider; left where the speaker powers up it caps the loudest AirPlay can
++  // play (on a Bose Companion 5: 57 %, only -1.35 dB). So it is set once here.
 +  unmute_if_needed(handle);
-+  uint8_t volume = 0;
-+  if (uac_host_device_get_volume(handle, &volume) == ESP_OK) {
-+    ESP_LOGI(TAG, "Speaker USB volume: %d%%", volume);
-+  }
++  log_speaker_volume(handle, "Speaker USB volume");
++#if CONFIG_USB_HOST_AUDIO_SPEAKER_VOLUME > 0
++  err = uac_host_device_set_volume(handle, CONFIG_USB_HOST_AUDIO_SPEAKER_VOLUME);
++  ESP_LOGI(TAG, "Set speaker USB volume to %d%%: %s",
++           CONFIG_USB_HOST_AUDIO_SPEAKER_VOLUME, esp_err_to_name(err));
++  log_speaker_volume(handle, "Speaker USB volume");
++#endif
 +
 +  xSemaphoreTake(s_dev_lock, portMAX_DELAY);
 +  s_channels = channels;
