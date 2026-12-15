@@ -24,7 +24,7 @@ adds a USB host audio output. See [docs/how-it-works.md](docs/how-it-works.md) f
 | USB-C (male) to USB-A (female) OTG adapter | The Bose cable ends in USB-A. |
 | 5 V USB charger and a USB-C cable | Powers the board. The speakers draw nothing from it. |
 | A soldering iron | To bridge one solder jumper on the board (below). |
-| Optional: a 3D-printed case | See [enclosure/](enclosure/). |
+| Optional: a 3D-printed case | See [The case](#the-case). |
 
 ## 1. Prepare the board
 
@@ -111,6 +111,19 @@ Open the board's web page, choose `bose-airplay-esp32s3-update.bin` under **Firm
 | Speakers turned off from their control pod | Playback continues: the Companion 5 does not report this over USB |
 | Nothing playing for 30 s | The board stops the USB stream. The speakers stay on (green light) and play again as soon as you send audio |
 | Nothing playing for 1 hour | The board also suspends the USB bus, like a sleeping computer, and the speakers go to standby (red light). When audio arrives they wake up muted (amber): touch the control pod once to unmute |
+
+## The case
+
+A two-part case you can 3D-print: a base that holds the board, with both USB-C ports facing out
+through one window on the short side, and a lid that closes with two screws.
+
+| Base | Lid |
+|---|---|
+| ![Base of the case](enclosure/images/base.png) | ![Lid of the case](enclosure/images/lid.png) |
+
+The STL files, print settings and the generator to change the measurements are in
+[enclosure/](enclosure/). It has not been test-printed yet: check the two measurements listed
+there against your board and cables first.
 
 ## Troubleshooting
 

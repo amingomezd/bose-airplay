@@ -4,6 +4,10 @@ A two-part 3D-printable case for the YD-ESP32-S3 board (an ESP32-S3-DevKitC-1 cl
 with two screw posts and a flat lid. Both USB-C ports face out through one window on the short
 side.
 
+| Base | Lid |
+|---|---|
+| ![Base](images/base.png) | ![Lid](images/lid.png) |
+
 > **Not test-printed yet.** The board outline comes from the manufacturer's drawing, corrected
 > from photos. Two values were never measured: how far the header pins stick out below the board
 > (`PIN_BELOW`, assumed 8.6 mm) and how thick the cable plugs are (`PLUG_THICKNESS`, the window
@@ -15,6 +19,7 @@ side.
 | `lid.stl` | Lid, 68.9 × 43.3 × 4.7 mm |
 | `assembled.stl` | Both parts side by side, for a preview |
 | `generate_stl.py` | Parametric generator for the files above |
+| `images/` | Renders of the base and lid, for the READMEs |
 
 ## Printing
 
