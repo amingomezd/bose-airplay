@@ -66,7 +66,7 @@ If the board is not detected or flashing does not start: hold the **BOOT** butto
 release **RST**, then release **BOOT**, and try again.
 
 The full image erases the board's saved settings, including Wi-Fi. Use it for the first install
-only; later updates go through the web page (step 5).
+only; later updates go through the web page (step 6).
 
 ## 3. Connect it to your Wi-Fi
 
@@ -93,13 +93,37 @@ by macOS: every play, pause or skip takes that long, and video apps hold the pic
 same amount so it stays in sync. That delay comes from the Mac and cannot be shortened on the
 board.
 
-To rename it, open the board's web page: **http://esp32-airplay.local**, or its IP address, which
-your router shows.
+## 5. Set the web page password
 
-## 5. Updating
+The board's web page (settings, renaming, updates, log) is served over HTTPS and asks for a
+password. Open **https://esp32-airplay.local**, or the board's IP address, which your router
+shows. Do it soon after the board joins your network: until a password is set, anyone on your
+network can choose it.
+
+1. The browser warns that the connection is not private. The board signs its own certificate,
+   because no certificate authority vouches for a device on a home network. Accept it once:
+   in Safari, **Show Details** then **visit this website**; in Chrome, **Advanced** then
+   **Proceed to …**. To check it is your board, compare the certificate's SHA-256 fingerprint with
+   the `web_tls: Certificate for …` line in the board's log.
+2. Choose a password of at least 8 characters. From then on the page asks for it; a session
+   ends after 15 minutes without use, or 12 hours at most. **Log out** is in the menu, and
+   **Network** has a link to change the password.
+
+After 5 wrong passwords in a row the board makes you wait before the next try, doubling the wait
+each time up to 5 minutes. A forgotten password can only be cleared by installing the full
+image again over the cable (step 2), which also erases Wi-Fi and the other settings.
+
+To rename the speaker, use the **Speaker** page.
+
+## 6. Updating
 
 Open the board's web page, choose `bose-airplay-esp32s3-update.bin` under **Firmware** and press
 **Install and restart**. Your settings are kept.
+
+The update file holds the program only; the web pages are stored separately on the board. Coming
+from a version without HTTPS, the old pages keep working with the new program, except for the
+live log on the web page. To get the new pages, install the full image over the cable instead,
+which erases the settings.
 
 ## How it behaves
 
@@ -131,8 +155,13 @@ there against your board and cables first.
   phone. Your network must be 2.4 GHz (or dual-band with 2.4 GHz enabled).
 - **Appears but there is no sound:** check that the **USB-OTG** jumper is bridged and the speaker
   cable is on the **USB** port, not COM.
+- **Appears but there is no sound, and the log shows `HUB: Root port reset failed`:** the cables
+  are swapped. The speaker goes on the **USB** port and the charger on **COM**.
 - **Live log:** `python3 tools/wslog.py <board IP> 60` prints the board's log for 60 seconds.
   Look for `audio_usbh` lines: they report when the speaker is found and how the stream is doing.
+  It logs in with the web page password: copy `.env.example` to `.env` and put the password
+  there, or it asks for it. It remembers the board's certificate the first time and stops if it
+  ever changes.
 
 ## Building from source
 
@@ -159,6 +188,7 @@ To work on the firmware itself, edit the source in `build/airplay-esp32` and reb
 | `scripts/build.sh` | Fetches, patches and builds the firmware |
 | `enclosure/` | A 3D-printable case and its generator |
 | `tools/wslog.py` | Reads the board's live log over Wi-Fi |
+| `.env.example` | Template for `.env`, where `tools/wslog.py` reads the web page password |
 | `tools/dump_uac.py` | Dumps a USB speaker's audio descriptors from a computer, to check whether another speaker could work |
 | `docs/` | How it works, measurements and the Companion 5's USB descriptors |
 

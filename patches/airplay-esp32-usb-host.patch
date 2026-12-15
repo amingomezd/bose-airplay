@@ -1,9 +1,9 @@
 diff --git a/config/sdkconfig.defaults.usbh b/config/sdkconfig.defaults.usbh
 new file mode 100644
-index 0000000..1416831
+index 0000000..d71a0ee
 --- /dev/null
 +++ b/config/sdkconfig.defaults.usbh
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,43 @@
 +# USB host audio output: the board drives a USB Audio Class 1.0 speaker or DAC
 +# plugged into its OTG port (the reverse of sdkconfig.defaults.usb, where the
 +# board is a device plugged into a computer).
@@ -42,6 +42,11 @@ index 0000000..1416831
 +# Let the timing engine use the measured depth of the queue to the speaker
 +# rather than a constant. Validated on the ESP32-S3 with a Bose Companion 5.
 +CONFIG_USB_HOST_AUDIO_LIVE_QUEUE=y
++
++# The web page over HTTPS, behind a password (see main/network/web_auth.c).
++# Two servers now run where one did, so lwIP gets a few more sockets.
++CONFIG_WEB_SERVER_HTTPS=y
++CONFIG_LWIP_MAX_SOCKETS=20
 diff --git a/config/sdkconfig.defaults.usbh-hidprobe b/config/sdkconfig.defaults.usbh-hidprobe
 new file mode 100644
 index 0000000..bbc1a11
@@ -51,8 +56,205 @@ index 0000000..bbc1a11
 +# Diagnostic layer on top of sdkconfig.defaults.usbh: log the USB speaker's
 +# HID interface. See main/audio/usbh_hid_probe.c.
 +CONFIG_USB_HOST_AUDIO_HID_PROBE=y
+diff --git a/data/www/login.html b/data/www/login.html
+new file mode 100644
+index 0000000..1be2464
+--- /dev/null
++++ b/data/www/login.html
+@@ -0,0 +1,91 @@
++<!DOCTYPE html><html><head>
++<meta charset='UTF-8'>
++<meta name='viewport' content='width=device-width,initial-scale=1'>
++<title>Log in - AirPlay Receiver</title>
++<link rel='stylesheet' href='/app.css'>
++<style>
++.login{max-width:420px;margin:8vh auto 0}
++.login h1{font-size:22px;font-weight:600;margin-bottom:16px}
++.login .card{padding:24px}
++</style>
++</head><body>
++<main class='login'>
++<h1 id='title'>AirPlay Receiver</h1>
++<form class='card' id='form' hidden>
++<h2 id='heading'>Log in</h2>
++<p class='hint' id='intro' style='margin:-6px 0 16px'></p>
++<div class='form-group' id='cur-box' hidden><label for='cur'>Current password</label><input type='password' id='cur' autocomplete='current-password'></div>
++<div class='form-group'><label for='pw' id='pw-label'>Password</label><input type='password' id='pw' autocomplete='current-password' required></div>
++<div class='form-group' id='pw2-box' hidden><label for='pw2'>Repeat the password</label><input type='password' id='pw2' autocomplete='new-password'></div>
++<div class='actions'><button class='btn btn-primary' id='go' type='submit'>Log in</button><a class='btn btn-secondary' id='back' href='/' hidden>Cancel</a></div>
++<div id='msg' class='msg'></div>
++</form>
++</main>
++<script>
++(function(){
++'use strict';
++var $=function(id){return document.getElementById(id);};
++var q=new URLSearchParams(location.search);
++var next=q.get('next')||'/';
++if(next.charAt(0)!=='/'||next.charAt(1)==='/'||next.charAt(1)==='\\')next='/';
++var mode='login';
++
++function msg(t,type){$('msg').className='msg '+(type||'err');$('msg').textContent=t;}
++
++function show(m){
++  mode=m;
++  var create=m==='create',change=m==='change';
++  $('heading').textContent=create?'Choose a password':change?'Change the password':'Log in';
++  $('intro').textContent=create?
++    'This password protects the settings page. You will need it each time you open the page from a new browser. At least 8 characters.':
++    change?'Every browser logged in will need the new password.':'';
++  $('cur-box').hidden=!change;
++  $('pw2-box').hidden=!(create||change);
++  $('pw-label').textContent=change?'New password':'Password';
++  $('pw').autocomplete=(create||change)?'new-password':'current-password';
++  $('go').textContent=create?'Save':change?'Change':'Log in';
++  $('back').hidden=!change;
++  $('form').hidden=false;
++  (change?$('cur'):$('pw')).focus();
++}
++
++function post(url,body){
++  return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
++    body:JSON.stringify(body),cache:'no-store'}).then(function(r){
++    return r.json().catch(function(){return {};}).then(function(d){
++      if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
++      return d;
++    });
++  });
++}
++
++$('form').onsubmit=function(e){
++  e.preventDefault();
++  var pw=$('pw').value;
++  if((mode==='create'||mode==='change')&&pw!==$('pw2').value){
++    msg('The two passwords are not the same.');return;
++  }
++  $('go').disabled=true;
++  msg('Checking…','info');
++  var p=mode==='create'?post('/api/auth/setup',{password:pw}):
++        mode==='change'?post('/api/auth/password',{current:$('cur').value,'new':pw}):
++        post('/api/auth/login',{password:pw});
++  p.then(function(){
++    msg(mode==='change'?'Password changed.':'Done.','ok');
++    location.replace(mode==='change'?'/':next);
++  },function(err){
++    msg(err.message);
++    $('go').disabled=false;
++  });
++};
++
++fetch('/api/auth/state',{cache:'no-store'}).then(function(r){return r.json();})
++.then(function(s){
++  if(!s.password_set)show('create');
++  else if(q.has('change'))s.logged_in?show('change'):show('login');
++  else if(s.logged_in)location.replace(next);
++  else show('login');
++}).catch(function(){msg('The device did not answer.');$('form').hidden=false;});
++})();
++</script>
++</body></html>
+diff --git a/data/www/logs.html b/data/www/logs.html
+index 21aba92..776b7c5 100644
+--- a/data/www/logs.html
++++ b/data/www/logs.html
+@@ -84,7 +84,7 @@ function colorize(text){
+   else if(trimmed)log.scrollTop=Math.max(0,log.scrollTop-trimmed);
+ }
+ function connect(){
+-  var ws=new WebSocket('ws://'+location.host+'/ws/logs');
++  var ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/logs');
+   ws.onopen=function(){dot.classList.add('ok');};
+   ws.onclose=function(){dot.classList.remove('ok');setTimeout(connect,2000);};
+   ws.onmessage=function(e){colorize(e.data);};
+diff --git a/data/www/network.html b/data/www/network.html
+index fddfcfb..2bb9a5f 100644
+--- a/data/www/network.html
++++ b/data/www/network.html
+@@ -30,6 +30,9 @@
+ <div class='form-group'><label for='wifi-pass'>Password</label><input type='password' id='wifi-pass' maxlength='64' placeholder='Password' autocomplete='off' autocapitalize='off' autocorrect='off' spellcheck='false'></div>
+ <div class='row'><button class='btn btn-primary' id='wifi-save' onclick='saveWiFi()'>Save and restart</button></div>
+ <div id='wifi-msg' class='msg'></div></div>
++<div class='card' id='pw-card' hidden><h2>Web page password</h2>
++<p class='hint' style='margin:0 0 12px'>This page is served over HTTPS and asks for a password. Changing it logs out every other browser.</p>
++<div class='row'><a class='btn btn-secondary' href='/login?change'>Change password</a></div></div>
+ <div class='card' id='speed'><h2>Speed test</h2>
+ <p class='hint' style='margin:0 0 12px'>Latency and throughput between this browser and the device.</p>
+ <div class='speed'>
+@@ -52,6 +55,8 @@
+ </div></main>
+ <script>
+ var $=function(id){return document.getElementById(id);};
++fetch('/api/auth/state',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;})
++  .then(function(s){if(s&&s.password_set)$('pw-card').hidden=false;}).catch(function(){});
+ function signal(r){if(r==null)return '-';
+   return r+' dBm ('+(r>=-55?'excellent':r>=-65?'good':r>=-75?'fair':'poor')+')';}
+ function msg(id,txt,type){var e=$(id);e.className='msg '+type;e.textContent=txt;}
+diff --git a/data/www/shell.js b/data/www/shell.js
+index d4a98c4..7c956c9 100644
+--- a/data/www/shell.js
++++ b/data/www/shell.js
+@@ -20,7 +20,7 @@ var CSS=
+   'text-decoration:none;white-space:nowrap;cursor:pointer}'+
+ '.sh-nav a:hover,.sh-nav button:hover{color:#fff}'+
+ '.sh-nav a.on,.sh-nav button.on{color:#fff;border-bottom-color:#e94560}'+
+-'.sh-nav a[hidden]{display:none}'+
++'.sh-nav a[hidden],.sh-nav button[hidden]{display:none}'+
+ '.sh-nav .sh-gap{flex:1}'+
+ '.sh-strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;'+
+   'padding:10px 14px;margin-bottom:16px;border-radius:12px;'+
+@@ -104,6 +104,21 @@ function db(v){return (v<0?'−':'')+Math.abs(v).toFixed(1)+' dB';}
+    uses them too, so the shell's requests and those the pages send through
+    Shell.get/post go one at a time. Each gets 20 s, so one that never
+    answers can't hold up every request behind it. */
++/* A device that asks for a login answers 401 once the session has ended
++   (it expired, someone logged out, or the device restarted). Every page's
++   requests, the shell's and its own, go back to the login page then. */
++if(window.fetch){
++  var fetch0=window.fetch.bind(window);
++  window.fetch=function(){
++    return fetch0.apply(null,arguments).then(function(r){
++      if(r.status===401&&location.pathname!=='/login'){
++        location.href='/login?next='+encodeURIComponent(location.pathname);
++      }
++      return r;
++    });
++  };
++}
++
+ var queue=Promise.resolve();
+ var REQUEST_MS=20000;
+ function request(url,opts){
+@@ -175,6 +190,19 @@ nav.appendChild(el('div','sh-gap'));
+ var logsBtn=el('button',null,'Logs');
+ logsBtn.type='button';
+ nav.appendChild(logsBtn);
++// Only a device with a login has /api/auth/state.
++var outBtn=el('button',null,'Log out');
++outBtn.type='button';
++outBtn.hidden=true;
++nav.appendChild(outBtn);
++outBtn.onclick=function(){
++  fetch('/api/auth/logout',{method:'POST'}).then(function(){
++    location.href='/login';
++  });
++};
++fetch('/api/auth/state',{cache:'no-store'}).then(function(r){
++  return r.ok?r.json():null;
++}).then(function(s){if(s&&s.logged_in)outBtn.hidden=false;}).catch(function(){});
+ 
+ var strip=el('div','sh-strip');
+ var net=el('span','sh-net');
+@@ -450,7 +478,7 @@ function addText(text){
+ }
+ function connect(){
+   clearTimeout(wsTimer);
+-  ws=new WebSocket('ws://'+location.host+'/ws/logs');
++  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/logs');
+   ws.onopen=function(){dDot.className='sh-dot ok';};
+   ws.onmessage=function(e){addText(e.data);};
+   ws.onclose=function(){
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 2ec3fc0..68b2cfb 100644
+index 2ec3fc0..4576137 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -59,6 +59,12 @@ if(CONFIG_AUDIO_OUTPUT_SPDIF)
@@ -68,11 +270,70 @@ index 2ec3fc0..68b2cfb 100644
  else()
      list(APPEND SRC_FILES "audio/audio_output.c")
      list(APPEND SRC_FILES "audio/audio_delay.c")
+@@ -89,6 +95,12 @@ if(CONFIG_ETH_W5500_ENABLED)
+     list(APPEND SRC_FILES "network/ethernet.c")
+ endif()
+ 
++# HTTPS web page behind a password
++if(CONFIG_WEB_SERVER_HTTPS)
++    list(APPEND SRC_FILES "network/web_tls.c")
++    list(APPEND SRC_FILES "network/web_auth.c")
++endif()
++
+ # Sendspin player role (WebSocket + its own playout timeline)
+ if(CONFIG_SENDSPIN_ENABLE)
+     list(APPEND SRC_FILES "sendspin/sendspin.c")
+@@ -143,6 +155,14 @@ set( DEPS
+     list(APPEND DEPS bt)
+ #endif()
+ 
++set(EMBED_FILES "")
++if(CONFIG_WEB_SERVER_HTTPS)
++    list(APPEND DEPS esp_https_server esp-tls)
++    # Built in, so an app-only update from a version without HTTPS still
++    # has a login page while its SPIFFS holds the older pages.
++    list(APPEND EMBED_FILES ${CMAKE_CURRENT_LIST_DIR}/../data/www/login.html)
++endif()
++
+ # Ethernet component only needed when W5500 is enabled
+ #if(CONFIG_ETH_W5500_ENABLED)
+     list(APPEND DEPS esp_eth)
+@@ -152,6 +172,7 @@ idf_component_register(
+     SRCS ${SRC_FILES}
+     INCLUDE_DIRS ${INC_DIRS}
+     PRIV_REQUIRES ${DEPS}
++    EMBED_TXTFILES ${EMBED_FILES}
+ )
+ 
+ # Enable function wrapping for abort() to intercept panics and mute GPIO
 diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
-index 80e5b29..2d81ac7 100644
+index 80e5b29..4fc8b1e 100644
 --- a/main/Kconfig.projbuild
 +++ b/main/Kconfig.projbuild
-@@ -188,6 +188,19 @@ menu "Airplay ESP Configuration"
+@@ -112,6 +112,22 @@ menu "Airplay ESP Configuration"
+         endmenu
+     endmenu
+ 
++    config WEB_SERVER_HTTPS
++        bool "Serve the web page over HTTPS, behind a password"
++        default n
++        select ESP_HTTPS_SERVER_ENABLE
++        select MBEDTLS_X509_CREATE_C
++        select MBEDTLS_X509_CRT_WRITE_C
++        help
++            Serve the web page and its API on port 443 with a self-signed
++            certificate made on the device, and require a password that is
++            chosen on the first visit. Port 80 only redirects to HTTPS, apart
++            from the captive-portal probes and, before a password exists, the
++            Wi-Fi setup page on the setup network. Sendspin's WebSocket stays
++            on port 80. Browsers warn about the certificate until it is
++            accepted once, because no public authority can sign one for a
++            device on a home network.
++
+     menu "WiFi Configuration"
+     config DEFAULT_AP_SSID
+         string "Access Point SSID"
+@@ -188,6 +204,19 @@ menu "Airplay ESP Configuration"
                  The USB stream defaults to 48 kHz and must match the UAC
                  sample-rate setting. AirPlay audio is resampled automatically
                  when needed.
@@ -92,7 +353,7 @@ index 80e5b29..2d81ac7 100644
      endchoice
  
      config SOFTWARE_EQ
-@@ -287,6 +300,82 @@ menu "Airplay ESP Configuration"
+@@ -287,6 +316,82 @@ menu "Airplay ESP Configuration"
  
      endmenu
  
@@ -1917,11 +2178,1353 @@ index 33ec4d5..d30ffde 100644
    # The W5500 driver moved out of esp_eth into its own managed component in
    # ESP-IDF 6.0; see main/network/ethernet.c.
    espressif/w5500:
+diff --git a/main/network/log_stream.c b/main/network/log_stream.c
+index 3f8e1f9..173a74a 100644
+--- a/main/network/log_stream.c
++++ b/main/network/log_stream.c
+@@ -12,6 +12,9 @@
+ #include "log_stream.h"
+ #include "spiram_task.h"
+ #include "web_server.h"
++#ifdef CONFIG_WEB_SERVER_HTTPS
++#include "web_auth.h"
++#endif
+ 
+ #include "esp_heap_caps.h"
+ #include "esp_log.h"
+@@ -256,6 +259,12 @@ esp_err_t log_stream_init(void) {
+ /* A browser lets any site open a WebSocket to any address, so the handshake
+  * is where another site is turned away; afterwards the stream is just sent. */
+ static esp_err_t ws_log_allowed(httpd_req_t *req) {
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  // The log shows what is playing and where from: it needs a login too.
++  if (!web_auth_request_ok(req)) {
++    return ESP_FAIL;
++  }
++#endif
+   return web_request_trusted(req) ? ESP_OK : ESP_FAIL;
+ }
+ #endif
+diff --git a/main/network/web_auth.c b/main/network/web_auth.c
+new file mode 100644
+index 0000000..7d5568c
+--- /dev/null
++++ b/main/network/web_auth.c
+@@ -0,0 +1,425 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "web_auth.h"
++
++#include "cJSON.h"
++#include "esp_log.h"
++#include "esp_random.h"
++#include "esp_timer.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/semphr.h"
++#include "freertos/task.h"
++#include "lwip/sockets.h"
++#include "nvs.h"
++#include "sodium.h"
++
++#include <stdio.h>
++#include <string.h>
++
++static const char *TAG = "web_auth";
++
++#define NVS_NS  "web_auth"
++#define KEY_PW  "pw" // crypto_pwhash_str() output
++
++#define PW_MIN_LEN 8
++#define PW_MAX_LEN 128
++#define BODY_MAX   512
++
++/* Argon2id cost. Measured on an ESP32-S3 at 240 MHz with its memory in
++ * PSRAM; see the log line "hashed in". */
++#define PW_OPSLIMIT 3
++#define PW_MEMLIMIT (1024 * 1024)
++
++#define SESSIONS_MAX    4
++#define TOKEN_BYTES     16
++#define TOKEN_HEX       (TOKEN_BYTES * 2)
++#define SESSION_IDLE_S  (15 * 60)
++#define SESSION_MAX_S   (12 * 60 * 60)
++#define COOKIE_NAME     "sid"
++
++/* After FAILS_FREE wrong passwords in a row, each further attempt must wait
++ * twice as long as the last, up to LOCK_MAX_S. Shared by every client. */
++#define FAILS_FREE 5
++#define LOCK_MAX_S 300
++
++typedef struct {
++  char token[TOKEN_HEX + 1];
++  int64_t created_us;
++  int64_t last_us;
++} session_t;
++
++static SemaphoreHandle_t s_lock;
++static char s_hash[crypto_pwhash_STRBYTES];
++static bool s_has_password;
++static session_t s_sessions[SESSIONS_MAX];
++static int s_fails;
++static int64_t s_locked_until_us;
++
++static void peer_ip(httpd_req_t *req, char *out, size_t len) {
++  struct sockaddr_in6 addr;
++  socklen_t alen = sizeof(addr);
++  out[0] = '\0';
++  int fd = httpd_req_to_sockfd(req);
++  if (getpeername(fd, (struct sockaddr *)&addr, &alen) != 0) {
++    return;
++  }
++  if (addr.sin6_family == AF_INET6) {
++    // IPv4 clients arrive mapped into IPv6 (::ffff:a.b.c.d)
++    const uint8_t *b = (const uint8_t *)&addr.sin6_addr;
++    snprintf(out, len, "%u.%u.%u.%u", b[12], b[13], b[14], b[15]);
++  } else {
++    inet_ntoa_r(((struct sockaddr_in *)&addr)->sin_addr, out, len);
++  }
++}
++
++esp_err_t web_auth_init(void) {
++  if (!s_lock) {
++    s_lock = xSemaphoreCreateMutex();
++    if (!s_lock) {
++      return ESP_ERR_NO_MEM;
++    }
++  }
++  if (sodium_init() < 0) {
++    return ESP_FAIL;
++  }
++  nvs_handle_t h;
++  if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
++    size_t len = sizeof(s_hash);
++    s_has_password = nvs_get_str(h, KEY_PW, s_hash, &len) == ESP_OK;
++    nvs_close(h);
++  }
++  ESP_LOGI(TAG, "Web page password %s", s_has_password ? "set" : "not set");
++  return ESP_OK;
++}
++
++bool web_auth_has_password(void) { return s_has_password; }
++
++/* ---- sessions (callers hold s_lock) ---- */
++
++static void sessions_clear(void) { memset(s_sessions, 0, sizeof(s_sessions)); }
++
++static session_t *session_find(const char *token) {
++  if (strlen(token) != TOKEN_HEX) {
++    return NULL;
++  }
++  int64_t now = esp_timer_get_time();
++  for (int i = 0; i < SESSIONS_MAX; i++) {
++    session_t *s = &s_sessions[i];
++    if (!s->token[0]) {
++      continue;
++    }
++    if (now - s->last_us > (int64_t)SESSION_IDLE_S * 1000000 ||
++        now - s->created_us > (int64_t)SESSION_MAX_S * 1000000) {
++      memset(s, 0, sizeof(*s));
++      continue;
++    }
++    if (sodium_memcmp(s->token, token, TOKEN_HEX) == 0) {
++      return s;
++    }
++  }
++  return NULL;
++}
++
++static const char *session_new(void) {
++  session_t *slot = &s_sessions[0];
++  for (int i = 0; i < SESSIONS_MAX; i++) {
++    if (!s_sessions[i].token[0]) {
++      slot = &s_sessions[i];
++      break;
++    }
++    if (s_sessions[i].last_us < slot->last_us) {
++      slot = &s_sessions[i]; // none free: replace the least recently used
++    }
++  }
++  uint8_t raw[TOKEN_BYTES];
++  esp_fill_random(raw, sizeof(raw));
++  sodium_bin2hex(slot->token, sizeof(slot->token), raw, sizeof(raw));
++  sodium_memzero(raw, sizeof(raw));
++  slot->created_us = slot->last_us = esp_timer_get_time();
++  return slot->token;
++}
++
++static bool cookie_token(httpd_req_t *req, char *out, size_t len) {
++  size_t n = len;
++  return httpd_req_get_cookie_val(req, COOKIE_NAME, out, &n) == ESP_OK;
++}
++
++bool web_auth_request_ok(httpd_req_t *req) {
++  char token[TOKEN_HEX + 8];
++  if (!s_has_password || !cookie_token(req, token, sizeof(token))) {
++    return false;
++  }
++  xSemaphoreTake(s_lock, portMAX_DELAY);
++  session_t *s = session_find(token);
++  if (s) {
++    s->last_us = esp_timer_get_time();
++  }
++  xSemaphoreGive(s_lock);
++  return s != NULL;
++}
++
++/* ---- responses ---- */
++
++static esp_err_t send_json(httpd_req_t *req, const char *status,
++                           const char *json) {
++  httpd_resp_set_status(req, status);
++  httpd_resp_set_type(req, "application/json");
++  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
++  return httpd_resp_sendstr(req, json);
++}
++
++static esp_err_t send_error(httpd_req_t *req, const char *status,
++                            const char *msg) {
++  char buf[160];
++  snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", msg);
++  return send_json(req, status, buf);
++}
++
++static char s_cookie_hdr[128];
++
++static void set_cookie(httpd_req_t *req, const char *token) {
++  if (token) {
++    snprintf(s_cookie_hdr, sizeof(s_cookie_hdr),
++             COOKIE_NAME "=%s; Path=/; Max-Age=%d; HttpOnly; Secure; "
++                         "SameSite=Strict",
++             token, SESSION_MAX_S);
++  } else {
++    snprintf(s_cookie_hdr, sizeof(s_cookie_hdr),
++             COOKIE_NAME "=; Path=/; Max-Age=0; HttpOnly; Secure; "
++                         "SameSite=Strict");
++  }
++  // The header value must outlive this call: httpd sends it later.
++  httpd_resp_set_hdr(req, "Set-Cookie", s_cookie_hdr);
++}
++
++/* Reads a JSON body and copies its string fields out. */
++static bool read_fields(httpd_req_t *req, const char *k1, char *v1,
++                        const char *k2, char *v2) {
++  if (req->content_len == 0 || req->content_len > BODY_MAX) {
++    return false;
++  }
++  char body[BODY_MAX + 1];
++  size_t got = 0;
++  while (got < req->content_len) {
++    int r = httpd_req_recv(req, body + got, req->content_len - got);
++    if (r <= 0) {
++      return false;
++    }
++    got += (size_t)r;
++  }
++  body[got] = '\0';
++  cJSON *root = cJSON_Parse(body);
++  sodium_memzero(body, sizeof(body));
++  if (!root) {
++    return false;
++  }
++  bool ok = true;
++  const char *keys[2] = {k1, k2};
++  char *vals[2] = {v1, v2};
++  for (int i = 0; i < 2 && keys[i]; i++) {
++    const cJSON *item = cJSON_GetObjectItem(root, keys[i]);
++    if (!cJSON_IsString(item) || strlen(item->valuestring) > PW_MAX_LEN) {
++      ok = false;
++      break;
++    }
++    strcpy(vals[i], item->valuestring);
++    sodium_memzero(item->valuestring, strlen(item->valuestring));
++  }
++  cJSON_Delete(root);
++  return ok;
++}
++
++/* ---- password ---- */
++
++static bool locked_out(httpd_req_t *req) {
++  int64_t now = esp_timer_get_time();
++  if (now >= s_locked_until_us) {
++    return false;
++  }
++  char msg[80];
++  snprintf(msg, sizeof(msg), "Too many wrong passwords. Try again in %d s.",
++           (int)((s_locked_until_us - now) / 1000000) + 1);
++  send_error(req, "429 Too Many Requests", msg);
++  return true;
++}
++
++static void note_failure(const char *ip) {
++  s_fails++;
++  if (s_fails >= FAILS_FREE) {
++    int shift = s_fails - FAILS_FREE;
++    int wait_s = shift >= 9 ? LOCK_MAX_S : 1 << shift;
++    if (wait_s > LOCK_MAX_S) {
++      wait_s = LOCK_MAX_S;
++    }
++    s_locked_until_us = esp_timer_get_time() + (int64_t)wait_s * 1000000;
++    ESP_LOGW(TAG, "Wrong password from %s (%d in a row); locked for %d s", ip,
++             s_fails, wait_s);
++  } else {
++    ESP_LOGW(TAG, "Wrong password from %s", ip);
++  }
++}
++
++static bool password_matches(const char *pw) {
++  return s_has_password &&
++         crypto_pwhash_str_verify(s_hash, pw, strlen(pw)) == 0;
++}
++
++static esp_err_t store_password(const char *pw) {
++  char hash[crypto_pwhash_STRBYTES];
++  int64_t t0 = esp_timer_get_time();
++  if (crypto_pwhash_str_alg(hash, pw, strlen(pw), PW_OPSLIMIT, PW_MEMLIMIT,
++                            crypto_pwhash_ALG_ARGON2ID13) != 0) {
++    return ESP_ERR_NO_MEM;
++  }
++  // Argon2 keeps a few 1 KB blocks on the stack; the margin is logged so a
++  // change of cost or stack size can be checked.
++  ESP_LOGI(TAG, "Password hashed in %d ms, %u bytes of stack to spare",
++           (int)((esp_timer_get_time() - t0) / 1000),
++           (unsigned)uxTaskGetStackHighWaterMark(NULL));
++  nvs_handle_t h;
++  esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
++  if (err == ESP_OK) {
++    err = nvs_set_str(h, KEY_PW, hash);
++    if (err == ESP_OK) {
++      err = nvs_commit(h);
++    }
++    nvs_close(h);
++  }
++  if (err == ESP_OK) {
++    memcpy(s_hash, hash, sizeof(s_hash));
++    s_has_password = true;
++  }
++  return err;
++}
++
++static bool password_acceptable(httpd_req_t *req, const char *pw) {
++  size_t len = strlen(pw);
++  if (len < PW_MIN_LEN) {
++    send_error(req, "400 Bad Request",
++               "The password needs at least 8 characters.");
++    return false;
++  }
++  return true;
++}
++
++/* ---- handlers ---- */
++
++esp_err_t web_auth_state_handler(httpd_req_t *req) {
++  char buf[64];
++  snprintf(buf, sizeof(buf), "{\"password_set\":%s,\"logged_in\":%s}",
++           s_has_password ? "true" : "false",
++           web_auth_request_ok(req) ? "true" : "false");
++  return send_json(req, "200 OK", buf);
++}
++
++esp_err_t web_auth_login_handler(httpd_req_t *req) {
++  char ip[48];
++  peer_ip(req, ip, sizeof(ip));
++  char pw[PW_MAX_LEN + 1];
++  if (!s_has_password) {
++    return send_error(req, "409 Conflict", "No password has been set yet.");
++  }
++  if (locked_out(req)) {
++    return ESP_OK;
++  }
++  if (!read_fields(req, "password", pw, NULL, NULL)) {
++    return send_error(req, "400 Bad Request", "Expected {\"password\":...}");
++  }
++  bool ok = password_matches(pw);
++  sodium_memzero(pw, sizeof(pw));
++  xSemaphoreTake(s_lock, portMAX_DELAY);
++  if (!ok) {
++    note_failure(ip);
++    xSemaphoreGive(s_lock);
++    return send_error(req, "401 Unauthorized", "Wrong password.");
++  }
++  s_fails = 0;
++  set_cookie(req, session_new());
++  xSemaphoreGive(s_lock);
++  ESP_LOGI(TAG, "Logged in from %s", ip);
++  return send_json(req, "200 OK", "{\"ok\":true}");
++}
++
++esp_err_t web_auth_setup_handler(httpd_req_t *req) {
++  char ip[48];
++  peer_ip(req, ip, sizeof(ip));
++  char pw[PW_MAX_LEN + 1];
++  if (s_has_password) {
++    return send_error(req, "409 Conflict", "A password is already set.");
++  }
++  if (!read_fields(req, "password", pw, NULL, NULL)) {
++    return send_error(req, "400 Bad Request", "Expected {\"password\":...}");
++  }
++  if (!password_acceptable(req, pw)) {
++    sodium_memzero(pw, sizeof(pw));
++    return ESP_OK;
++  }
++  esp_err_t err = store_password(pw);
++  sodium_memzero(pw, sizeof(pw));
++  if (err != ESP_OK) {
++    return send_error(req, "500 Internal Server Error",
++                      "Could not save the password.");
++  }
++  xSemaphoreTake(s_lock, portMAX_DELAY);
++  sessions_clear();
++  set_cookie(req, session_new());
++  xSemaphoreGive(s_lock);
++  ESP_LOGI(TAG, "Password set from %s", ip);
++  return send_json(req, "200 OK", "{\"ok\":true}");
++}
++
++esp_err_t web_auth_logout_handler(httpd_req_t *req) {
++  char token[TOKEN_HEX + 8];
++  if (cookie_token(req, token, sizeof(token))) {
++    xSemaphoreTake(s_lock, portMAX_DELAY);
++    session_t *s = session_find(token);
++    if (s) {
++      memset(s, 0, sizeof(*s));
++    }
++    xSemaphoreGive(s_lock);
++  }
++  set_cookie(req, NULL);
++  return send_json(req, "200 OK", "{\"ok\":true}");
++}
++
++esp_err_t web_auth_password_handler(httpd_req_t *req) {
++  char ip[48];
++  peer_ip(req, ip, sizeof(ip));
++  char cur[PW_MAX_LEN + 1];
++  char next[PW_MAX_LEN + 1];
++  if (locked_out(req)) {
++    return ESP_OK;
++  }
++  if (!read_fields(req, "current", cur, "new", next)) {
++    return send_error(req, "400 Bad Request",
++                      "Expected {\"current\":...,\"new\":...}");
++  }
++  bool ok = password_matches(cur);
++  sodium_memzero(cur, sizeof(cur));
++  if (!ok) {
++    xSemaphoreTake(s_lock, portMAX_DELAY);
++    note_failure(ip);
++    xSemaphoreGive(s_lock);
++    sodium_memzero(next, sizeof(next));
++    return send_error(req, "403 Forbidden", "The current password is wrong.");
++  }
++  if (!password_acceptable(req, next)) {
++    sodium_memzero(next, sizeof(next));
++    return ESP_OK;
++  }
++  esp_err_t err = store_password(next);
++  sodium_memzero(next, sizeof(next));
++  if (err != ESP_OK) {
++    return send_error(req, "500 Internal Server Error",
++                      "Could not save the password.");
++  }
++  // Every other session ends; this one starts over.
++  xSemaphoreTake(s_lock, portMAX_DELAY);
++  s_fails = 0;
++  sessions_clear();
++  set_cookie(req, session_new());
++  xSemaphoreGive(s_lock);
++  ESP_LOGI(TAG, "Password changed from %s", ip);
++  return send_json(req, "200 OK", "{\"ok\":true}");
++}
+diff --git a/main/network/web_auth.h b/main/network/web_auth.h
+new file mode 100644
+index 0000000..8be1972
+--- /dev/null
++++ b/main/network/web_auth.h
+@@ -0,0 +1,36 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include "esp_err.h"
++#include "esp_http_server.h"
++
++#include <stdbool.h>
++
++/**
++ * The web page's password and login sessions.
++ *
++ * The password is kept only as an Argon2id hash in NVS. Logging in returns a
++ * random session token in an HttpOnly, Secure, SameSite=Strict cookie; a
++ * session ends after SESSION_IDLE_S without a request, after SESSION_MAX_S
++ * in all, on logout, when the password changes, or when the device restarts.
++ * Every check here runs in the firmware, so a client that skips the page
++ * gains nothing.
++ */
++
++esp_err_t web_auth_init(void);
++
++/** Whether a password has been chosen yet. */
++bool web_auth_has_password(void);
++
++/** Whether the request carries a live session; refreshes its idle timer. */
++bool web_auth_request_ok(httpd_req_t *req);
++
++/* Endpoint handlers, registered by web_server.c. state, login, setup and
++ * logout are reachable without a session; password needs one. */
++esp_err_t web_auth_state_handler(httpd_req_t *req);
++esp_err_t web_auth_login_handler(httpd_req_t *req);
++esp_err_t web_auth_setup_handler(httpd_req_t *req);
++esp_err_t web_auth_logout_handler(httpd_req_t *req);
++esp_err_t web_auth_password_handler(httpd_req_t *req);
+diff --git a/main/network/web_server.c b/main/network/web_server.c
+index c62238a..c354371 100644
+--- a/main/network/web_server.c
++++ b/main/network/web_server.c
+@@ -2,6 +2,13 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ #include "web_server.h"
++#ifdef CONFIG_WEB_SERVER_HTTPS
++#include "esp_https_server.h"
++#include "esp_netif.h"
++#include "lwip/sockets.h"
++#include "web_auth.h"
++#include "web_tls.h"
++#endif
+ 
+ #include "esp_heap_caps.h"
+ #include "esp_log.h"
+@@ -34,6 +41,7 @@
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/task.h"
++#include "freertos/semphr.h"
+ 
+ #ifdef CONFIG_SENDSPIN_ENABLE
+ #include "sendspin.h"
+@@ -166,12 +174,18 @@ bool web_request_trusted(httpd_req_t *req) {
+ 
+   len = httpd_req_get_hdr_value_len(req, "Origin");
+   if (len > 0) {
+-    static const char scheme[] = "http://";
++#ifdef CONFIG_WEB_SERVER_HTTPS
++    const char *scheme =
++        req->handle == s_server ? "https://" : "http://";
++#else
++    const char *scheme = "http://";
++#endif
++    size_t scheme_len = strlen(scheme);
+     if (len >= sizeof(origin) ||
+         httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) !=
+             ESP_OK ||
+-        strncasecmp(origin, scheme, sizeof(scheme) - 1) != 0 ||
+-        strcasecmp(origin + sizeof(scheme) - 1, host) != 0) {
++        strncasecmp(origin, scheme, scheme_len) != 0 ||
++        strcasecmp(origin + scheme_len, host) != 0) {
+       ESP_LOGW(TAG, "Refused %s: Origin %s is another site", req->uri, origin);
+       return false;
+     }
+@@ -181,6 +195,223 @@ bool web_request_trusted(httpd_req_t *req) {
+ 
+ typedef esp_err_t (*uri_handler_fn)(httpd_req_t *req);
+ 
++#ifdef CONFIG_WEB_SERVER_HTTPS
++/* ------------------------------------------------------------------ */
++/* HTTPS, login and the plain-HTTP port                                */
++/* ------------------------------------------------------------------ */
++
++/* Every page and endpoint is served over HTTPS (s_server) and needs a login
++ * session, except the few marked ROUTE_PUBLIC that the login page itself
++ * needs. Port 80 (s_http) only sends browsers on to HTTPS, with two
++ * exceptions: the operating systems' captive-portal probes, and, on the
++ * setup network before any password exists, the Wi-Fi setup page, because
++ * a phone opens that from the captive portal over plain HTTP. Every check
++ * runs here, in gate(), before the handler. */
++
++#define ROUTE_API     0x01 // under /api/: also checked by web_request_trusted
++#define ROUTE_PUBLIC  0x02 // reachable over HTTPS without a session
++#define ROUTE_SETUP   0x04 // served on port 80 on the setup network
++#define ROUTE_CAPTIVE 0x08 // captive-portal probe, served on port 80
++
++typedef struct {
++  uri_handler_fn handler;
++  void *user_ctx;
++  uint8_t flags;
++} route_t;
++
++static httpd_handle_t s_http = NULL;
++
++// More than both servers' max_uri_handlers can reach.
++#define ROUTES_MAX 128
++static route_t s_routes[ROUTES_MAX];
++static size_t s_route_count;
++
++static bool uri_in(const char *uri, const char *const *list, size_t n) {
++  for (size_t i = 0; i < n; i++) {
++    if (strcmp(uri, list[i]) == 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
++static uint8_t route_flags(const char *uri) {
++  static const char *const PUBLIC[] = {
++      "/login",           "/app.css",         "/favicon.ico",
++      "/api/auth/state",  "/api/auth/login",  "/api/auth/setup",
++      "/api/auth/logout",
++  };
++  static const char *const SETUP[] = {
++      "/network",        "/app.css",          "/shell.js",
++      "/favicon.ico",    "/api/wifi/scan",    "/api/wifi/config",
++      "/api/status",     "/api/system/info",
++  };
++  static const char *const CAPTIVE[] = {
++      "/hotspot-detect.html", "/library/test/success.html",
++      "/generate_204",        "/connecttest.txt",
++      "/redirect",
++  };
++  uint8_t f = 0;
++  if (strncmp(uri, "/api/", 5) == 0) {
++    f |= ROUTE_API;
++  }
++  if (uri_in(uri, PUBLIC, sizeof(PUBLIC) / sizeof(PUBLIC[0]))) {
++    f |= ROUTE_PUBLIC;
++  }
++  if (uri_in(uri, SETUP, sizeof(SETUP) / sizeof(SETUP[0]))) {
++    f |= ROUTE_SETUP;
++  }
++  if (uri_in(uri, CAPTIVE, sizeof(CAPTIVE) / sizeof(CAPTIVE[0]))) {
++    f |= ROUTE_CAPTIVE | ROUTE_PUBLIC;
++  }
++  return f;
++}
++
++/* Whether the request reached us on the setup network's address. */
++static bool on_setup_network(httpd_req_t *req) {
++  esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
++  esp_netif_ip_info_t info;
++  if (!ap || esp_netif_get_ip_info(ap, &info) != ESP_OK || !info.ip.addr) {
++    return false;
++  }
++  struct sockaddr_in6 addr;
++  socklen_t alen = sizeof(addr);
++  if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&addr,
++                  &alen) != 0) {
++    return false;
++  }
++  uint32_t local;
++  if (addr.sin6_family == AF_INET6) {
++    memcpy(&local, (const uint8_t *)&addr.sin6_addr + 12, 4);
++  } else {
++    local = ((struct sockaddr_in *)&addr)->sin_addr.s_addr;
++  }
++  return local == info.ip.addr;
++}
++
++static esp_err_t redirect_to_https(httpd_req_t *req) {
++  char host[GUARD_HDR_MAX] = "";
++  if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
++      !host_is_local(host)) {
++    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Use https://");
++    return ESP_FAIL;
++  }
++  char *colon = strrchr(host, ':');
++  if (colon && host[0] != '[') {
++    *colon = '\0'; // HTTPS is on its default port
++  }
++  char location[GUARD_HDR_MAX + CONFIG_HTTPD_MAX_URI_LEN + 16];
++  snprintf(location, sizeof(location), "https://%s%s", host, req->uri);
++  httpd_resp_set_status(req, "302 Found");
++  httpd_resp_set_hdr(req, "Location", location);
++  httpd_resp_send(req, NULL, 0);
++  return ESP_OK;
++}
++
++static esp_err_t http_not_found(httpd_req_t *req, httpd_err_code_t err) {
++  (void)err;
++  return redirect_to_https(req);
++}
++
++/* Making a key and signing a certificate needs far more stack than the
++ * main task's 3.5 KB, so that work runs in a task of its own. */
++typedef struct {
++  web_tls_identity_t *id;
++  esp_err_t err;
++  SemaphoreHandle_t done;
++} identity_job_t;
++
++static void identity_task(void *arg) {
++  identity_job_t *job = (identity_job_t *)arg;
++  job->err = web_tls_identity_load(job->id);
++  xSemaphoreGive(job->done);
++  vTaskDelete(NULL);
++}
++
++static esp_err_t load_identity(web_tls_identity_t *id) {
++  identity_job_t job = {.id = id, .err = ESP_FAIL};
++  job.done = xSemaphoreCreateBinary();
++  if (!job.done) {
++    return ESP_ERR_NO_MEM;
++  }
++  if (xTaskCreatePinnedToCore(identity_task, "web_tls", 10240, &job, 5, NULL,
++                              0) != pdPASS) {
++    vSemaphoreDelete(job.done);
++    return ESP_ERR_NO_MEM;
++  }
++  xSemaphoreTake(job.done, portMAX_DELAY);
++  vSemaphoreDelete(job.done);
++  return job.err;
++}
++
++static esp_err_t gate(httpd_req_t *req) {
++  const route_t *route = (const route_t *)req->user_ctx;
++  req->user_ctx = route->user_ctx;
++  bool tls = req->handle == s_server;
++
++  if (!tls) {
++    bool setup = (route->flags & ROUTE_SETUP) && !web_auth_has_password() &&
++                 on_setup_network(req);
++    if (!setup && !(route->flags & ROUTE_CAPTIVE)) {
++      return redirect_to_https(req);
++    }
++  }
++  if ((route->flags & ROUTE_API) && !web_request_trusted(req)) {
++    httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
++                        "Refused: only this device's own pages may use its "
++                        "API. Open them by IP address or <name>.local.");
++    // Close rather than drain what may be a whole firmware image.
++    return ESP_FAIL;
++  }
++  if (tls && !(route->flags & ROUTE_PUBLIC) && !web_auth_request_ok(req)) {
++    if (route->flags & ROUTE_API) {
++      httpd_resp_set_status(req, "401 Unauthorized");
++      httpd_resp_set_type(req, "application/json");
++      httpd_resp_set_hdr(req, "Cache-Control", "no-store");
++      httpd_resp_sendstr(req, "{\"error\":\"Log in first.\",\"login\":true}");
++      // A refused upload is not drained either.
++      return req->content_len > 0 ? ESP_FAIL : ESP_OK;
++    }
++    // Back to this page after logging in; a query string is dropped
++    // rather than escaped.
++    char location[CONFIG_HTTPD_MAX_URI_LEN + 16] = "/login";
++    if (strcmp(req->uri, "/") != 0 && !strpbrk(req->uri, "?&#")) {
++      snprintf(location, sizeof(location), "/login?next=%s", req->uri);
++    }
++    httpd_resp_set_status(req, "302 Found");
++    httpd_resp_set_hdr(req, "Location", location);
++    httpd_resp_send(req, NULL, 0);
++    return ESP_OK;
++  }
++  /* No Strict-Transport-Security: with a self-signed certificate it would
++   * take away the browser's option to accept the certificate. */
++  return route->handler(req);
++}
++
++/* Registers a handler behind gate() on the HTTPS server, and on port 80 too
++ * if it may ever be served there. The real handler and its user_ctx ride in
++ * a route_t. */
++static void register_uri(httpd_uri_t *uri) {
++  if (s_route_count == ROUTES_MAX) {
++    ESP_LOGE(TAG, "No route slot for %s; not registered", uri->uri);
++    return;
++  }
++  route_t *route = &s_routes[s_route_count++];
++  route->handler = uri->handler;
++  route->user_ctx = uri->user_ctx;
++  route->flags = route_flags(uri->uri);
++  uri->handler = gate;
++  uri->user_ctx = route;
++  if (httpd_register_uri_handler(s_server, uri) != ESP_OK) {
++    ESP_LOGE(TAG, "Could not register %s", uri->uri);
++  }
++  if (s_http && (route->flags & (ROUTE_SETUP | ROUTE_CAPTIVE))) {
++    if (httpd_register_uri_handler(s_http, uri) != ESP_OK) {
++      ESP_LOGE(TAG, "Could not register %s on port 80", uri->uri);
++    }
++  }
++}
++#else
+ // More than the server's max_uri_handlers can reach.
+ #define API_HANDLERS_MAX 96
+ static uri_handler_fn s_api_handlers[API_HANDLERS_MAX];
+@@ -212,6 +443,7 @@ static void register_uri(httpd_uri_t *uri) {
+   }
+   httpd_register_uri_handler(s_server, uri);
+ }
++#endif
+ 
+ #define SPIFFS_CHUNK_SIZE 1024
+ 
+@@ -227,6 +459,16 @@ static esp_err_t serve_spiffs_file(httpd_req_t *req, const char *path,
+     gzipped = true;
+     f = fopen(gz_path, "r");
+   }
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  if (!f && strcmp(path, "/spiffs/www/login.html") == 0) {
++    // SPIFFS from before HTTPS: use the copy built into the firmware.
++    extern const char login_html_start[] asm("_binary_login_html_start");
++    extern const char login_html_end[] asm("_binary_login_html_end");
++    httpd_resp_set_type(req, content_type);
++    return httpd_resp_send(req, login_html_start,
++                           login_html_end - login_html_start - 1);
++  }
++#endif
+   if (!f) {
+     ESP_LOGE(TAG, "Failed to open %s", path);
+     httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "File not found");
+@@ -268,6 +510,9 @@ static const static_file_t STATIC_FILES[] = {
+     // The speed test is part of the Network page now; keep old links working.
+     {"/speedtest", "/spiffs/www/network.html", "text/html"},
+     {"/logs", "/spiffs/www/logs.html", "text/html"},
++#ifdef CONFIG_WEB_SERVER_HTTPS
++    {"/login", "/spiffs/www/login.html", "text/html"},
++#endif
+     {"/app.css", "/spiffs/www/app.css", "text/css; charset=utf-8"},
+     {"/shell.js", "/spiffs/www/shell.js", "text/javascript; charset=utf-8"},
+ };
+@@ -3303,6 +3548,90 @@ esp_err_t web_server_start(uint16_t port) {
+     settings_get_device_name(s_boot_name, sizeof(s_boot_name));
+   }
+ 
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  web_auth_init();
++
++  /* Port 80: the redirect to HTTPS, the captive-portal probes and the
++   * first Wi-Fi setup. Sendspin's WebSocket stays here too, unencrypted at
++   * this layer because the protocol encrypts its own frames, and its
++   * Opus decoding is what needs the large stack. */
++  httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
++  http_config.server_port = port;
++  http_config.core_id = 0; // keep TLS and HTTP work off the playback core
++  http_config.lru_purge_enable = true;
++  http_config.max_open_sockets = 2;
++  http_config.max_uri_handlers = 16;
++  http_config.max_resp_headers = 4;
++  http_config.stack_size = 6144;
++#ifdef CONFIG_SENDSPIN_ENABLE
++  http_config.max_uri_handlers += 5;
++  if (settings_sendspin_enabled()) {
++    http_config.max_open_sockets += 2;
++    http_config.stack_size = config.stack_size;
++  }
++#endif
++
++  web_tls_identity_t id;
++  esp_err_t err = load_identity(&id);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "No TLS identity (%s); web page not started",
++             esp_err_to_name(err));
++    return err;
++  }
++  httpd_ssl_config_t ssl_config = HTTPD_SSL_CONFIG_DEFAULT();
++  ssl_config.httpd = config;
++  ssl_config.httpd.server_port = 0; // set by port_secure
++  ssl_config.httpd.ctrl_port = ESP_HTTPD_DEF_CTRL_PORT + 1;
++  ssl_config.httpd.core_id = 0;
++  ssl_config.httpd.max_uri_handlers += 6; // login page + /api/auth/*
++#ifdef CONFIG_SENDSPIN_ENABLE
++  // Sendspin's WebSocket is on port 80 now, with its spare sockets.
++  ssl_config.httpd.max_open_sockets -= 2;
++  ssl_config.httpd.max_uri_handlers -= 1; // /sendspin itself
++#endif
++  // The TLS record layer runs on this task's stack as well, and so does
++  // the Argon2 password hash (a few 1 KB blocks).
++  ssl_config.httpd.stack_size = 14336;
++  ssl_config.port_secure = 443;
++  ssl_config.servercert = id.cert_der;
++  ssl_config.servercert_len = id.cert_len;
++  ssl_config.prvtkey_pem = id.key_der; // DER works here too
++  ssl_config.prvtkey_len = id.key_len;
++  err = httpd_ssl_start(&s_server, &ssl_config);
++  web_tls_identity_free(&id); // the server keeps its own copies
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "Failed to start HTTPS server: %s", esp_err_to_name(err));
++    return err;
++  }
++  err = httpd_start(&s_http, &http_config);
++  if (err != ESP_OK) {
++    ESP_LOGE(TAG, "Failed to start port %d: %s", port, esp_err_to_name(err));
++    s_http = NULL;
++  } else {
++    httpd_register_err_handler(s_http, HTTPD_404_NOT_FOUND, http_not_found);
++  }
++
++  // Register handlers (a restarted server registers them all again)
++  s_route_count = 0;
++
++  static const struct {
++    const char *uri;
++    httpd_method_t method;
++    uri_handler_fn handler;
++  } AUTH_ROUTES[] = {
++      {"/api/auth/state", HTTP_GET, web_auth_state_handler},
++      {"/api/auth/login", HTTP_POST, web_auth_login_handler},
++      {"/api/auth/setup", HTTP_POST, web_auth_setup_handler},
++      {"/api/auth/logout", HTTP_POST, web_auth_logout_handler},
++      {"/api/auth/password", HTTP_POST, web_auth_password_handler},
++  };
++  for (size_t i = 0; i < sizeof(AUTH_ROUTES) / sizeof(AUTH_ROUTES[0]); i++) {
++    httpd_uri_t auth_uri = {.uri = AUTH_ROUTES[i].uri,
++                            .method = AUTH_ROUTES[i].method,
++                            .handler = AUTH_ROUTES[i].handler};
++    register_uri(&auth_uri);
++  }
++#else
+   esp_err_t err = httpd_start(&s_server, &config);
+   if (err != ESP_OK) {
+     ESP_LOGE(TAG, "Failed to start web server: %s", esp_err_to_name(err));
+@@ -3311,6 +3640,7 @@ esp_err_t web_server_start(uint16_t port) {
+ 
+   // Register handlers (a restarted server registers them all again)
+   s_api_handler_count = 0;
++#endif
+   for (size_t i = 0; i < sizeof(STATIC_FILES) / sizeof(STATIC_FILES[0]); i++) {
+     httpd_uri_t file_uri = {.uri = STATIC_FILES[i].uri,
+                             .method = HTTP_GET,
+@@ -3642,18 +3972,40 @@ esp_err_t web_server_start(uint16_t port) {
+ #ifdef CONFIG_SENDSPIN_ENABLE
+   // Returns ESP_ERR_INVALID_STATE when sendspin_init() was skipped, which is
+   // the disabled case rather than a failure.
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  if (s_http) {
++    sendspin_register(s_http);
++  }
++#else
+   sendspin_register(s_server);
+ #endif
++#endif
+ 
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  ESP_LOGI(TAG, "Web server started: HTTPS on 443, port %d redirects", port);
++#else
+   ESP_LOGI(TAG, "Web server started on port %d with captive portal support",
+            port);
++#endif
+   return ESP_OK;
+ }
+ 
+ void web_server_stop(void) {
++#ifdef CONFIG_WEB_SERVER_HTTPS
++  if (s_http) {
++    httpd_stop(s_http);
++    s_http = NULL;
++  }
++  if (s_server) {
++    httpd_ssl_stop(s_server);
++    s_server = NULL;
++    ESP_LOGI(TAG, "Web server stopped");
++  }
++#else
+   if (s_server) {
+     httpd_stop(s_server);
+     s_server = NULL;
+     ESP_LOGI(TAG, "Web server stopped");
+   }
++#endif
+ }
+diff --git a/main/network/web_tls.c b/main/network/web_tls.c
+new file mode 100644
+index 0000000..4bf288b
+--- /dev/null
++++ b/main/network/web_tls.c
+@@ -0,0 +1,350 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "web_tls.h"
++
++#include "esp_app_desc.h"
++#include "esp_heap_caps.h"
++#include "esp_log.h"
++#include "esp_random.h"
++#include "nvs.h"
++#include "settings.h"
++
++#include "mbedtls/oid.h"
++#include "mbedtls/pk.h"
++#include "mbedtls/x509_crt.h"
++#include "psa/crypto.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static const char *TAG = "web_tls";
++
++#define NVS_NS        "web_tls"
++#define KEY_KEY       "key"   // private key, DER
++#define KEY_CERT      "cert"  // certificate, DER
++#define KEY_HOST      "host"  // hostname the certificate names
++#define KEY_NOT_AFTER "until" // its last valid day, in days since 1970
++
++#define DER_MAX 1024
++
++/* The device has no wall clock, so the firmware's build date stands in for
++ * "now". The validity stays under the 825 days Apple's platforms accept for
++ * a TLS server certificate, and a certificate is made again once a newer
++ * firmware's build date comes within RENEW_MARGIN_DAYS of its end. */
++#define VALID_DAYS        800
++#define RENEW_MARGIN_DAYS 120
++
++static int32_t days_from_civil(int y, unsigned m, unsigned d) {
++  y -= m <= 2;
++  const int era = (y >= 0 ? y : y - 399) / 400;
++  const unsigned yoe = (unsigned)(y - era * 400);
++  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
++  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++  return era * 146097 + (int32_t)doe - 719468;
++}
++
++static void civil_from_days(int32_t z, int *y, unsigned *m, unsigned *d) {
++  z += 719468;
++  const int era = (z >= 0 ? z : z - 146096) / 146097;
++  const unsigned doe = (unsigned)(z - era * 146097);
++  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
++  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++  const unsigned mp = (5 * doy + 2) / 153;
++  *d = doy - (153 * mp + 2) / 5 + 1;
++  *m = mp < 10 ? mp + 3 : mp - 9;
++  *y = (int)yoe + era * 400 + (*m <= 2);
++}
++
++// "Dec 14 2026", the form __DATE__ and the app description use.
++static int32_t build_day(void) {
++  static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
++  const char *date = esp_app_get_description()->date;
++  char mon[4] = {0};
++  int day = 0;
++  int year = 0;
++  if (sscanf(date, "%3s %d %d", mon, &day, &year) == 3) {
++    const char *p = strstr(months, mon);
++    if (p && day > 0 && year > 2000) {
++      return days_from_civil(year, (unsigned)((p - months) / 3 + 1),
++                             (unsigned)day);
++    }
++  }
++  return days_from_civil(2026, 1, 1);
++}
++
++static void day_to_x509(int32_t days, char out[16]) {
++  int y;
++  unsigned m;
++  unsigned d;
++  civil_from_days(days, &y, &m, &d);
++  snprintf(out, 16, "%04d%02u%02u000000", y % 10000, m % 100, d % 100);
++}
++
++static void *der_alloc(void) {
++  void *p = heap_caps_malloc(DER_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++  return p ? p : malloc(DER_MAX);
++}
++
++/* mbedtls writes DER at the end of the buffer; move it to the start. */
++static uint8_t *der_take(uint8_t *buf, int len) {
++  memmove(buf, buf + DER_MAX - len, (size_t)len);
++  return buf;
++}
++
++static esp_err_t make_key(mbedtls_pk_context *pk) {
++  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
++  psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
++  psa_set_key_bits(&attr, 256);
++  psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_HASH |
++                                     PSA_KEY_USAGE_SIGN_MESSAGE |
++                                     PSA_KEY_USAGE_EXPORT);
++  psa_set_key_algorithm(&attr, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
++  mbedtls_svc_key_id_t id;
++  psa_status_t st = psa_generate_key(&attr, &id);
++  if (st != PSA_SUCCESS) {
++    ESP_LOGE(TAG, "Key generation failed: %d", (int)st);
++    return ESP_FAIL;
++  }
++  int ret = mbedtls_pk_copy_from_psa(id, pk);
++  psa_destroy_key(id);
++  if (ret != 0) {
++    ESP_LOGE(TAG, "Key copy failed: -0x%04x", -ret);
++    return ESP_FAIL;
++  }
++  return ESP_OK;
++}
++
++static int make_cert(mbedtls_pk_context *pk, const char *host, int32_t from,
++                     int32_t until, uint8_t *buf) {
++  char cn[128];
++  char dns_local[80];
++  char not_before[16];
++  char not_after[16];
++  snprintf(dns_local, sizeof(dns_local), "%s.local", host);
++  snprintf(cn, sizeof(cn), "CN=%s,O=AirPlay receiver", dns_local);
++  day_to_x509(from, not_before);
++  day_to_x509(until, not_after);
++
++  mbedtls_x509write_cert crt;
++  mbedtls_x509write_crt_init(&crt);
++  mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
++  mbedtls_x509write_crt_set_md_alg(&crt, MBEDTLS_MD_SHA256);
++  mbedtls_x509write_crt_set_subject_key(&crt, pk);
++  mbedtls_x509write_crt_set_issuer_key(&crt, pk);
++
++  uint8_t serial[16];
++  esp_fill_random(serial, sizeof(serial));
++  serial[0] &= 0x7f; // positive
++  serial[0] |= 0x40; // and of full length
++
++  mbedtls_x509_san_list san_local = {0};
++  san_local.node.type = MBEDTLS_X509_SAN_DNS_NAME;
++  san_local.node.san.unstructured_name.p = (unsigned char *)dns_local;
++  san_local.node.san.unstructured_name.len = strlen(dns_local);
++
++  mbedtls_asn1_sequence eku = {0};
++  eku.buf.tag = MBEDTLS_ASN1_OID;
++  eku.buf.p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH;
++  eku.buf.len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH);
++
++  int ret = mbedtls_x509write_crt_set_serial_raw(&crt, serial, sizeof(serial));
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_validity(&crt, not_before, not_after);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_subject_name(&crt, cn);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_issuer_name(&crt, cn);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_basic_constraints(&crt, 0, -1);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_key_usage(
++        &crt, MBEDTLS_X509_KU_DIGITAL_SIGNATURE);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_ext_key_usage(&crt, &eku);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_subject_alternative_name(&crt, &san_local);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_set_subject_key_identifier(&crt);
++  }
++  if (ret == 0) {
++    ret = mbedtls_x509write_crt_der(&crt, buf, DER_MAX);
++  }
++  mbedtls_x509write_crt_free(&crt);
++  if (ret <= 0) {
++    ESP_LOGE(TAG, "Certificate creation failed: -0x%04x", -ret);
++  }
++  return ret;
++}
++
++static esp_err_t nvs_get_blob_alloc(nvs_handle_t h, const char *key,
++                                    uint8_t **out, size_t *len) {
++  size_t n = 0;
++  esp_err_t err = nvs_get_blob(h, key, NULL, &n);
++  if (err != ESP_OK) {
++    return err;
++  }
++  if (n == 0 || n > DER_MAX) {
++    return ESP_ERR_INVALID_SIZE;
++  }
++  uint8_t *buf = der_alloc();
++  if (!buf) {
++    return ESP_ERR_NO_MEM;
++  }
++  err = nvs_get_blob(h, key, buf, &n);
++  if (err != ESP_OK) {
++    free(buf);
++    return err;
++  }
++  *out = buf;
++  *len = n;
++  return ESP_OK;
++}
++
++esp_err_t web_tls_identity_load(web_tls_identity_t *out) {
++  memset(out, 0, sizeof(*out));
++  psa_status_t st = psa_crypto_init();
++  if (st != PSA_SUCCESS) {
++    ESP_LOGE(TAG, "PSA init failed: %d", (int)st);
++    return ESP_FAIL;
++  }
++
++  char name[65];
++  char host[64];
++  settings_get_device_name(name, sizeof(name));
++  settings_device_name_to_hostname(name, host, sizeof(host));
++
++  nvs_handle_t h;
++  esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
++  if (err != ESP_OK) {
++    return err;
++  }
++
++  mbedtls_pk_context pk;
++  mbedtls_pk_init(&pk);
++  bool key_new = false;
++  uint8_t *key = NULL;
++  size_t key_len = 0;
++  esp_err_t got = nvs_get_blob_alloc(h, KEY_KEY, &key, &key_len);
++  int parsed = got == ESP_OK
++                   ? mbedtls_pk_parse_key(&pk, key, key_len, NULL, 0)
++                   : 0;
++  if (got == ESP_OK && parsed == 0) {
++    // stored key is good
++  } else {
++    if (got != ESP_ERR_NVS_NOT_FOUND) {
++      ESP_LOGW(TAG, "Stored TLS key unusable: %s, parse -0x%04x (%u bytes)",
++               esp_err_to_name(got), (unsigned)-parsed, (unsigned)key_len);
++    }
++    free(key);
++    key = NULL;
++    mbedtls_pk_free(&pk);
++    mbedtls_pk_init(&pk);
++    ESP_LOGI(TAG, "Making this device's TLS key");
++    err = make_key(&pk);
++    if (err == ESP_OK) {
++      key = der_alloc();
++      int n = key ? mbedtls_pk_write_key_der(&pk, key, DER_MAX) : -1;
++      if (n <= 0) {
++        err = ESP_FAIL;
++      } else {
++        key_len = (size_t)n;
++        der_take(key, n);
++        err = nvs_set_blob(h, KEY_KEY, key, key_len);
++        key_new = true;
++      }
++    }
++    if (err != ESP_OK) {
++      ESP_LOGE(TAG, "No TLS key: %s", esp_err_to_name(err));
++      goto fail;
++    }
++  }
++
++  int32_t today = build_day();
++  char stored_host[64] = "";
++  size_t host_len = sizeof(stored_host);
++  int32_t until = 0;
++  uint8_t *cert = NULL;
++  size_t cert_len = 0;
++  bool fresh = !key_new &&
++               nvs_get_str(h, KEY_HOST, stored_host, &host_len) == ESP_OK &&
++               strcmp(stored_host, host) == 0 &&
++               nvs_get_i32(h, KEY_NOT_AFTER, &until) == ESP_OK &&
++               until - RENEW_MARGIN_DAYS > today &&
++               nvs_get_blob_alloc(h, KEY_CERT, &cert, &cert_len) == ESP_OK;
++  if (!fresh) {
++    free(cert);
++    cert = der_alloc();
++    int32_t from = today - 1;
++    until = from + VALID_DAYS;
++    int n = cert ? make_cert(&pk, host, from, until, cert) : -1;
++    if (n <= 0) {
++      free(cert);
++      err = ESP_FAIL;
++      goto fail;
++    }
++    cert_len = (size_t)n;
++    der_take(cert, n);
++    err = nvs_set_blob(h, KEY_CERT, cert, cert_len);
++    if (err == ESP_OK) {
++      err = nvs_set_str(h, KEY_HOST, host);
++    }
++    if (err == ESP_OK) {
++      err = nvs_set_i32(h, KEY_NOT_AFTER, until);
++    }
++    if (err != ESP_OK) {
++      ESP_LOGW(TAG, "Certificate not saved: %s", esp_err_to_name(err));
++    }
++    ESP_LOGI(TAG, "Made a certificate for %s.local", host);
++  }
++  nvs_commit(h);
++  nvs_close(h);
++  mbedtls_pk_free(&pk);
++
++  out->cert_der = cert;
++  out->cert_len = cert_len;
++  out->key_der = key;
++  out->key_len = key_len;
++
++  char fp[65];
++  web_tls_fingerprint(out, fp);
++  ESP_LOGI(TAG, "Certificate for %s.local, SHA-256 %s", host, fp);
++  return ESP_OK;
++
++fail:
++  free(key);
++  nvs_close(h);
++  mbedtls_pk_free(&pk);
++  return err == ESP_OK ? ESP_FAIL : err;
++}
++
++void web_tls_identity_free(web_tls_identity_t *id) {
++  if (id->key_der) {
++    // The key is about to be freed; wipe it first.
++    memset(id->key_der, 0, id->key_len);
++  }
++  free(id->key_der);
++  free(id->cert_der);
++  memset(id, 0, sizeof(*id));
++}
++
++void web_tls_fingerprint(const web_tls_identity_t *id, char out[65]) {
++  uint8_t hash[32];
++  size_t len = 0;
++  out[0] = '\0';
++  if (psa_hash_compute(PSA_ALG_SHA_256, id->cert_der, id->cert_len, hash,
++                       sizeof(hash), &len) != PSA_SUCCESS) {
++    return;
++  }
++  for (size_t i = 0; i < len; i++) {
++    snprintf(out + i * 2, 3, "%02X", hash[i]);
++  }
++}
+diff --git a/main/network/web_tls.h b/main/network/web_tls.h
+new file mode 100644
+index 0000000..2e083ec
+--- /dev/null
++++ b/main/network/web_tls.h
+@@ -0,0 +1,33 @@
++// SPDX-FileCopyrightText: 2026 airplay-esp32 contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#pragma once
++
++#include "esp_err.h"
++
++#include <stddef.h>
++#include <stdint.h>
++
++/**
++ * The web page's TLS identity: a P-256 key made on this device the first
++ * time it is needed, and a self-signed certificate for <hostname>.local.
++ * Both live in NVS, so no private key ever ships in a firmware image.
++ */
++typedef struct {
++  uint8_t *cert_der;
++  size_t cert_len;
++  uint8_t *key_der;
++  size_t key_len;
++} web_tls_identity_t;
++
++/**
++ * Load the key and certificate, making whatever is missing. The certificate
++ * is made again when the hostname changes or it is near its end date.
++ * Free the result with web_tls_identity_free().
++ */
++esp_err_t web_tls_identity_load(web_tls_identity_t *out);
++
++void web_tls_identity_free(web_tls_identity_t *id);
++
++/** SHA-256 fingerprint of the certificate, as 64 hex digits. */
++void web_tls_fingerprint(const web_tls_identity_t *id, char out[65]);
 diff --git a/platformio.ini b/platformio.ini
-index 809d97e..1691303 100644
+index 809d97e..f9a9177 100644
 --- a/platformio.ini
 +++ b/platformio.ini
-@@ -63,6 +63,18 @@ extends = env:esp32s3
+@@ -63,6 +63,22 @@ extends = env:esp32s3
  board_build.cmake_extra_args =
      "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.uac"
  
@@ -1930,12 +3533,16 @@ index 809d97e..1691303 100644
 +extends = env:esp32s3
 +board_build.cmake_extra_args =
 +    "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.usbh"
++; The HTTPS login page is built into the firmware (main/CMakeLists.txt)
++board_build.embed_txtfiles = data/www/login.html
 +
 +; Same, plus a log of the speaker's HID interface (diagnostic)
 +[env:esp32s3-usbh-hidprobe]
 +extends = env:esp32s3
 +board_build.cmake_extra_args =
 +    "-DSDKCONFIG_DEFAULTS=config/sdkconfig.defaults;config/sdkconfig.defaults.esp32s3;config/sdkconfig.defaults.usbh;config/sdkconfig.defaults.usbh-hidprobe"
++; The HTTPS login page is built into the firmware (main/CMakeLists.txt)
++board_build.embed_txtfiles = data/www/login.html
 +
  [env:esp32s3-jtag]
  extends = env:esp32s3

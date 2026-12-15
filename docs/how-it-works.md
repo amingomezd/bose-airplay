@@ -38,7 +38,11 @@ Measured with `tools/dump_uac.py`; the full dump is in
 | `main/audio/usbh_hid_probe.{c,h}` | Optional diagnostic: logs the speaker's HID interface (`esp32s3-usbh-hidprobe` build) |
 | `config/sdkconfig.defaults.usbh` | Configuration layer for the USB host output |
 | `config/sdkconfig.defaults.usbh-hidprobe` | Configuration layer for the diagnostic build |
-| Kconfig, CMake, `idf_component.yml`, `platformio.ini` | The `AUDIO_OUTPUT_USB_HOST` option, the `usb_host_uac` dependency, the build environments |
+| `main/network/web_tls.{c,h}` | The web server's TLS key and self-signed certificate, made on the board and kept in NVS |
+| `main/network/web_auth.{c,h}` | The web page password (Argon2id hash in NVS), sessions, lockout and the `/api/auth/*` endpoints |
+| `main/network/web_server.c` | HTTPS on port 443; port 80 only redirects, except first setup and captive-portal probes |
+| `data/www/login.html`, `shell.js`, `logs.html`, `network.html` | Login, create and change-password page; log out; `wss://` for the log |
+| Kconfig, CMake, `idf_component.yml`, `platformio.ini` | The `AUDIO_OUTPUT_USB_HOST` and `WEB_SERVER_HTTPS` options, the `usb_host_uac` dependency, the build environments |
 
 ## Design notes
 
@@ -68,6 +72,30 @@ back from standby muted (amber) until the control pod is touched, which nothing 
 undo. So the board suspends the bus only after an hour of silence. Both times are build
 options: `CONFIG_USB_HOST_AUDIO_IDLE_STOP_S` and `CONFIG_USB_HOST_AUDIO_BUS_SUSPEND_S`.
 
+**The web page: HTTPS and a password.** Upstream, the web page and its API have no login, and
+anyone on the network can change settings or install firmware. With `CONFIG_WEB_SERVER_HTTPS`
+every page and endpoint is served over HTTPS and, except the login page and what it uses,
+needs a session. The check is made in the
+firmware for each request, not in the page.
+
+- *Certificate.* On first boot the board makes a P-256 key and signs its own certificate for
+  `<name>.local`, valid 800 days (Apple accepts at most 825). Both are kept in NVS (`web_tls`).
+  The board has no clock, so validity counts from the firmware's build date, and a certificate
+  is made again when the name changes or within 120 days of expiry. Making it needs more stack
+  than the 3.5 KB main task has, so it runs in a task of its own. No HSTS header: with a
+  self-signed certificate it would stop browsers from letting the user accept it.
+- *Password.* Set from the first visit, 8 to 128 characters, kept only as an Argon2id hash
+  (libsodium, 1 MiB, 3 passes: about 1 s on the board, with 5.5 KB of the HTTPS task's stack to
+  spare). A login gives an `HttpOnly; Secure; SameSite=Strict` session cookie; at most 4
+  sessions, each ending after 15 minutes idle or 12 hours. After 5 wrong passwords the board
+  answers 429 for a wait that doubles up to 5 minutes. Changing the password ends every session.
+- *Port 80* stays open for three things only: redirecting to HTTPS, the operating systems'
+  captive-portal probes, and the Wi-Fi setup page on the board's own access point while no
+  password is set. The API keeps upstream's check that requests come from the board's own pages
+  (`Origin`/`Host`), now with the `https://` scheme.
+- *Login page.* Built into the firmware as well as stored with the other pages, because an
+  app-only update from a version without HTTPS leaves the old pages in SPIFFS.
+
 **Unplugging the speaker.** An iPhone offers no remote-control channel (DACP) to this receiver,
 so it cannot be asked to pause. When the speaker is unplugged, the board ends the AirPlay
 session instead, and the phone stops.
@@ -94,6 +122,10 @@ YouTube video from a Mac (AirPlay realtime mode: ALAC, 250 ms latency):
 
 How the lower-priority receive tasks held up the USB tasks on core 1 is not explained; it is
 only measured that moving them stops it.
+
+**HTTPS and audio.** A TLS handshake takes about 0.4 s of the board's time. Loading 72 pages in
+20 s, each over a new connection, while music played: the longest pause in the USB writer went
+from 9 ms to 52 ms, against 72 ms of queued audio, and the queue never ran dry.
 
 ## Known limitations
 
